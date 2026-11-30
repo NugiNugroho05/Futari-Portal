@@ -8,8 +8,6 @@ import {
   SEED_EVENT_BUDGETS_FIXTURE,
   INITIAL_ATTENDANCE_LOGS,
   SEED_ATTENDANCE_LOGS_FIXTURE,
-  INITIAL_CHAT_MESSAGES,
-  SEED_CHAT_MESSAGES_FIXTURE,
   INITIAL_LEAVE_RECORDS,
   SEED_LEAVE_RECORDS_FIXTURE,
   INITIAL_CALENDAR_EVENTS,
@@ -19,6 +17,9 @@ import {
   groupActiveWfoByRoom,
   calculateLateMinutes,
   calculateOvertime,
+  isWeekendJakartaDate,
+  recalculateAttendanceRecordMetrics,
+  OVERTIME_RULE_LABEL,
   getActivePayrollCycle,
   getRecentPayrollCycles,
   formatCustomDateRangeLabel,
@@ -135,7 +136,9 @@ import {
   encodeLeaveReasonWithSickMode,
   encodeLeaveAttachmentUrlWithMeta,
   applyLeaveProtectionToAttendanceLogs,
+  canApproveLeave,
   canApproveLeaveRequests,
+  getLeaveApproverRole,
   isVehicleApprover,
   findVehicleBookingConflict,
   buildVehicleBookingWhatsAppUrl,
@@ -550,7 +553,6 @@ test('Active payroll cycle, Petty Cash summary, and Calendar Grid work accuratel
     SEED_CALENDAR_EVENTS_FIXTURE
   );
   assert.ok(grid.length === 35 || grid.length === 42);
-  assert.ok(SEED_CHAT_MESSAGES_FIXTURE.length >= 5);
 });
 
 test('3D Virtual Office: Interactive Avatar Highlight (#00B4D8) and Live Attendance Info Overlay (HUD)', () => {
@@ -1577,7 +1579,6 @@ test('FINAL PRODUCTION PREPARATION — Complete Data Wipe, Root Superadmin Seed,
   assert.deepEqual(INITIAL_FLEET_VEHICLES, []);
   assert.deepEqual(INITIAL_COMPANY_SOPS, []);
   assert.deepEqual(INITIAL_WORK_TASKS, []);
-  assert.deepEqual(INITIAL_CHAT_MESSAGES, []);
   assert.deepEqual(INITIAL_LEAVE_RECORDS, []);
   assert.deepEqual(INITIAL_CALENDAR_EVENTS, []);
   assert.deepEqual(INITIAL_DAILY_CHECKLISTS, []);
@@ -2092,19 +2093,25 @@ test('Historical Payroll Cycles (12 months), Date Range Filtering, and Accurate 
   assert.equal(syncedClamped.length, 1, 'December leave must not leak into Sep-Oct payroll cycle');
 });
 
-test('MODUL 1 — Annual Leave (12d), Sick Leave (3d vs Doctor Letter Unlimited), Urgent & Late Protection + Finance/Hilda Approval RBAC', () => {
+test('MODUL 1 — Annual Leave (12d), Sick Leave (3d vs Doctor Letter Unlimited), Urgent & Late Protection + Exclusive Pak Rio / Ibu Hilda Approval RBAC', () => {
   const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
   const erlita = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'fin_erlita')!;
+  const novitaFin = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'fin_novita')!;
   const hildasari = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_hildasari')!;
   const rio = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_rio')!;
   const nugi = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_nugi')!;
 
-  // 1. Leave Approval RBAC: Finance & Ibu Hilda ONLY
-  assert.equal(canApproveLeaveRequests(erlita), true);
-  assert.equal(canApproveLeaveRequests(hildasari), true);
-  assert.equal(canApproveLeaveRequests(ferdy), false);
-  assert.equal(canApproveLeaveRequests(rio), false);
-  assert.equal(canApproveLeaveRequests(nugi), false);
+  // 1. Leave Approval RBAC: EXCLUSIVELY Pak Rio & Ibu Hilda (Finance Division strictly excluded!)
+  assert.equal(canApproveLeave(rio), true, 'Pak Rio must be able to approve leave');
+  assert.equal(getLeaveApproverRole(rio), 'RIO');
+  assert.equal(canApproveLeave(hildasari), true, 'Ibu Hilda must be able to approve leave');
+  assert.equal(getLeaveApproverRole(hildasari), 'HILDA');
+  assert.equal(canApproveLeave(erlita), false, 'Finance (Erlita) must NOT be able to approve leave');
+  assert.equal(canApproveLeave(novitaFin), false, 'Finance (Novita) must NOT be able to approve leave');
+  assert.equal(canApproveLeave(ferdy), false);
+  assert.equal(canApproveLeave(nugi), false);
+  assert.equal(canApproveLeaveRequests(rio), true);
+  assert.equal(canApproveLeaveRequests(erlita), false);
 
   // 2. Annual Reset (1 Jan) + Non-Deducting Sick / Urgent / Late rules
   const rows = [
@@ -2605,4 +2612,224 @@ test('Official Export & Rejected Leave Spec: PT HAMPARAN IDEA UTAMA, Telat 41 me
   );
   assert.equal(periodUsage.urgentDays, 3);
   assert.equal(periodUsage.lateCount, 1);
+});
+
+test('Weekday (>=20:00) vs Weekend (>=17:00) overtime rules, dynamic cycle recalculation & uniform 10:00/10:05 late rules', () => {
+  // 1. Official label check
+  assert.equal(OVERTIME_RULE_LABEL, 'Jam Lembur (>=20:00 / Weekend >=17:00)');
+
+  // 2. Weekend date detection in Asia/Jakarta (2026-11-28 = Sat, 2026-11-29 = Sun, 2026-11-30 = Mon)
+  assert.equal(isWeekendJakartaDate('2026-11-28'), true, 'Saturday must be weekend');
+  assert.equal(isWeekendJakartaDate('2026-11-29'), true, 'Sunday must be weekend');
+  assert.equal(isWeekendJakartaDate('2026-11-30'), false, 'Monday must be weekday');
+
+  // 3. Weekend overtime starts at 17:00 WIB; Weekday overtime starts at 20:00 WIB
+  const sat1900 = calculateOvertime('19:00', '2026-11-28');
+  assert.equal(sat1900.isOvertime, true);
+  assert.equal(sat1900.overtimeHours, 2);
+  assert.equal(sat1900.overtimePay, 2 * OVERTIME_RATE_PER_HOUR);
+
+  const sun1730 = calculateOvertime('17:30', '2026-11-29');
+  assert.equal(sun1730.isOvertime, true);
+  assert.equal(sun1730.overtimeHours, 0.5);
+  assert.equal(sun1730.overtimePay, Math.round(0.5 * OVERTIME_RATE_PER_HOUR));
+
+  const mon1900 = calculateOvertime('19:00', '2026-11-30');
+  assert.equal(mon1900.isOvertime, false);
+  assert.equal(mon1900.overtimeHours, 0);
+  assert.equal(mon1900.overtimePay, 0);
+
+  const mon2130 = calculateOvertime('21:30', '2026-11-30');
+  assert.equal(mon2130.isOvertime, true);
+  assert.equal(mon2130.overtimeHours, 1.5);
+
+  // Regular working hours cap at 17:00 on weekend and 20:00 on weekday
+  assert.equal(calculateRegularWorkingHours('10:00', '19:00', '2026-11-28'), 7);
+  assert.equal(calculateRegularWorkingHours('10:00', '19:00', '2026-11-30'), 9);
+  assert.equal(calculateRegularWorkingHours('10:00', '21:30', '2026-11-30'), 10);
+
+  // 4. Dynamic recalculation corrects stale Saturday record in active cycle (26 Nov 2026 - 25 Des 2026)
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+  const staleSaturdayRecord = {
+    id: 'att_sat_20261128',
+    staffId: ferdy.staffId,
+    staffName: ferdy.name,
+    role: ferdy.role,
+    branch: ferdy.branch,
+    email: ferdy.email,
+    date: '2026-11-28', // Saturday inside 26 Nov 2026 - 25 Des 2026
+    mode: 'WFO' as const,
+    checkInTime: '10:15', // > 10:05 WIB -> 15 min late even on weekend!
+    checkOutTime: '19:30', // Stale DB had 0 overtime under old >=20:00 rule -> must now be 2.5 hrs OT!
+    regularHours: 9.25,
+    lateMinutes: 0, // Stale 0 -> must now recalculate to 15!
+    overtimeHours: 0,
+    overtimePay: 0,
+    overtimeNote: 'Setup event weekend Jakarta',
+    locationWatermark: FUTARI_HQ_ADDRESS,
+    status: 'completed' as const,
+  };
+
+  const recalculatedSat = recalculateAttendanceRecordMetrics(staleSaturdayRecord);
+  assert.equal(recalculatedSat.regularHours, 6.8); // 10:15 -> 17:00 (6.75 rounded to 1 decimal = 6.8)
+  assert.equal(recalculatedSat.overtimeHours, 2.5); // 17:00 -> 19:30
+  assert.equal(recalculatedSat.overtimePay, Math.round(2.5 * OVERTIME_RATE_PER_HOUR));
+
+  const exportTotalsSat = calculateAttendanceExportTotals([staleSaturdayRecord]);
+  assert.equal(exportTotalsSat.totalRegularWorkingHours, 6.8);
+  assert.equal(exportTotalsSat.totalOvertimeHours, 2.5);
+  assert.equal(exportTotalsSat.totalOvertimePay, Math.round(2.5 * OVERTIME_RATE_PER_HOUR));
+
+  // 5. Uniform 10:00 / 10:05 late tolerance on weekend + Izin Telat exemption (PENDING/APPROVED vs REJECTED)
+  const withoutLeave = applyLeaveProtectionToAttendanceLogs([staleSaturdayRecord], []);
+  assert.equal(withoutLeave[0].lateMinutes, 15, 'Weekend check-in at 10:15 without Izin Telat must count as 15 min late');
+  assert.equal(withoutLeave[0].overtimeHours, 2.5);
+
+  const pendingLateLeave = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 991,
+      employee_name: ferdy.name,
+      request_type: 'LATE',
+      start_date: '2026-11-28',
+      end_date: '2026-11-28',
+      reason: 'Macet jalan menuju venue weekend',
+      status: 'PENDING',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  const withPendingLate = applyLeaveProtectionToAttendanceLogs(
+    [staleSaturdayRecord],
+    [pendingLateLeave]
+  );
+  assert.equal(withPendingLate[0].lateMinutes, 0, 'PENDING Izin Telat exempts weekend late penalty');
+  assert.equal(withPendingLate[0].overtimeHours, 2.5, 'Weekend overtime still preserved with Izin Telat');
+
+  const approvedLateLeave = { ...pendingLateLeave, status: 'Approved' as const, approvalStatus: 'APPROVED' as const };
+  const withApprovedLate = applyLeaveProtectionToAttendanceLogs(
+    [staleSaturdayRecord],
+    [approvedLateLeave]
+  );
+  assert.equal(withApprovedLate[0].lateMinutes, 0, 'APPROVED Izin Telat exempts weekend late penalty');
+
+  const rejectedLateLeave = { ...pendingLateLeave, status: 'Rejected' as const, approvalStatus: 'REJECTED' as const };
+  const withRejectedLate = applyLeaveProtectionToAttendanceLogs(
+    [staleSaturdayRecord],
+    [rejectedLateLeave]
+  );
+  assert.equal(withRejectedLate[0].lateMinutes, 15, 'REJECTED Izin Telat restores 15 min late penalty');
+});
+
+test('SWAP_OFF (Tukar Off Event): validation, non-deduction of annual quota, payroll usage, Calendar sync & Tukar Off status', () => {
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+
+  // 1. Validation requires workedDate, startDate/endDate, reason, and attachment
+  const missingWorkedDate = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: [],
+    requestType: 'SWAP_OFF',
+    workedDate: '',
+    startDate: '2026-12-02',
+    endDate: '2026-12-02',
+    reason: 'Event Launching JCC hari Minggu',
+    hasAttachment: true,
+  });
+  assert.equal(missingWorkedDate.valid, false);
+
+  const missingAttachment = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: [],
+    requestType: 'SWAP_OFF',
+    workedDate: '2026-11-29',
+    startDate: '2026-12-02',
+    endDate: '2026-12-02',
+    reason: 'Event Launching JCC hari Minggu',
+    hasAttachment: false,
+  });
+  assert.equal(missingAttachment.valid, false);
+
+  const validSwapOff = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: [],
+    requestType: 'SWAP_OFF',
+    workedDate: '2026-11-29',
+    startDate: '2026-12-02',
+    endDate: '2026-12-03',
+    reason: 'Event Launching JCC Sabtu & Minggu',
+    hasAttachment: true,
+  });
+  assert.equal(validSwapOff.valid, true);
+  assert.equal(validSwapOff.requestedDays, 2);
+
+  // 2. PENDING SWAP_OFF protects attendance & counts in period usage, does NOT deduct 12-day annual leave, and waits for APPROVED before Calendar display
+  const swapPending = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 1001,
+      employee_name: ferdy.name,
+      request_type: 'SWAP_OFF',
+      worked_date: '2026-11-29',
+      start_date: '2026-12-02',
+      end_date: '2026-12-03',
+      reason: 'Event Launching JCC',
+      attachment_url: 'https://cdn.example.com/jadwal-event.jpg',
+      status: 'PENDING',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  assert.equal(swapPending.requestType, 'SWAP_OFF');
+  assert.equal(swapPending.workedDate, '2026-11-29');
+  assert.equal(swapPending.badgeLabel, `[Tukar Off] ${ferdy.name} [Pending]`);
+
+  const quotaPending = calculateEmployeeLeaveQuota([swapPending], ferdy, 2026);
+  assert.equal(quotaPending.annualRemainingDays, 12, 'SWAP_OFF must NOT deduct 12-day annual leave');
+  assert.equal(quotaPending.swapOffDays, 2);
+
+  const periodUsagePending = calculateLeaveUsageForPayrollPeriod(
+    [swapPending],
+    ferdy,
+    { startDate: '2026-11-26', endDate: '2026-12-25' }
+  );
+  assert.equal(periodUsagePending.swapOffDays, 2);
+
+  // Calendar should NOT show PENDING SWAP_OFF yet
+  const decGridPending = buildMonthlyCalendarGrid(2026, 11, [swapPending], [], []);
+  const dec2PendingCell = decGridPending.find((c) => c.dateStr === '2026-12-02')!;
+  assert.equal(dec2PendingCell.leaves.length, 0);
+
+  // Attendance sync for PENDING SWAP_OFF -> status 'Tukar Off', lateMinutes = 0, never Alpa!
+  const syncedPendingLogs = syncAttendanceLogsWithLeave([], [swapPending], ferdy);
+  assert.equal(syncedPendingLogs.length, 2);
+  assert.equal(formatOfficialAttendanceStatus(syncedPendingLogs[0]), 'Tukar Off');
+  assert.equal(syncedPendingLogs[0].lateMinutes, 0);
+  assert.ok(String(syncedPendingLogs[0].overtimeNote).includes('2026-11-29'));
+
+  // 3. APPROVED SWAP_OFF shows "[Tukar Off] Nama Karyawan" on Calendar & finalized Tukar Off in attendance/export
+  const swapApproved = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 1001,
+      employee_name: ferdy.name,
+      request_type: 'SWAP_OFF',
+      worked_date: '2026-11-29',
+      start_date: '2026-12-02',
+      end_date: '2026-12-03',
+      reason: 'Event Launching JCC',
+      attachment_url: 'https://cdn.example.com/jadwal-event.jpg',
+      status: 'APPROVED',
+      reviewed_by: 'M Rio Antoni',
+      approved_by_exec: 'M Rio Antoni',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  assert.equal(swapApproved.badgeLabel, `[Tukar Off] ${ferdy.name}`);
+
+  const decGridApproved = buildMonthlyCalendarGrid(2026, 11, [swapApproved], [], []);
+  const dec2ApprovedCell = decGridApproved.find((c) => c.dateStr === '2026-12-02')!;
+  assert.equal(dec2ApprovedCell.leaves.length, 1);
+  assert.equal(dec2ApprovedCell.leaves[0].badgeLabel, `[Tukar Off] ${ferdy.name}`);
+  assert.equal(dec2ApprovedCell.leaves[0].workedDate, '2026-11-29');
+
+  const syncedApprovedLogs = syncAttendanceLogsWithLeave([], [swapApproved], ferdy);
+  assert.equal(formatOfficialAttendanceStatus(syncedApprovedLogs[0]), 'Tukar Off');
+  assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Tukar Off (Event) [APPROVED]'));
+  assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Approval Pak Rio / Ibu Hilda: M Rio Antoni'));
+  assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Pengganti Masuk Event: 2026-11-29'));
 });

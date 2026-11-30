@@ -15,7 +15,9 @@ import {
   LEGAL_COMPANY_ENTITY_NAME,
   formatIDR,
   OVERTIME_RATE_PER_HOUR,
+  OVERTIME_RULE_LABEL,
   calculateRegularWorkingHours,
+  recalculateAttendanceRecordMetrics,
   calculateAttendanceExportTotals,
   calculateEmployeeLeaveQuota,
   getAttendanceJobDescription,
@@ -79,7 +81,11 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
     const sickDays =
       quotaSummary.sickWithoutLetterUsedDays + quotaSummary.sickWithLetterDays ||
       logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Sakit').length;
-    return { lateCount, urgentDays, sickDays };
+    const swapOffDays =
+      quotaSummary.swapOffDays ||
+      logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Tukar Off')
+        .length;
+    return { lateCount, urgentDays, sickDays, swapOffDays };
   }, [quotaSummary, logs]);
 
   const rowsWithAttachments = useMemo(
@@ -222,7 +228,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
               </div>
 
               <div className="text-left sm:text-right text-xs text-slate-600 font-mono shrink-0">
-                <p className="font-semibold text-slate-800">Dokumen Audit HR &amp; Finance</p>
+                <p className="font-semibold text-slate-800">Approval Pak Rio / Ibu Hilda</p>
                 <p className="mt-0.5">
                   Tanggal Cetak: {new Date().toLocaleDateString('id-ID')}
                 </p>
@@ -279,7 +285,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                 className="p-3.5 rounded-xl bg-sky-50 border border-sky-200 space-y-1"
               >
                 <p className="text-[10px] font-bold uppercase tracking-wider text-[#0277BD]">
-                  Total Jam Kerja &amp; Lembur (≥ 20:00)
+                  Jam Kerja &amp; {OVERTIME_RULE_LABEL}
                 </p>
                 <p className="text-sm font-extrabold font-mono text-slate-900">
                   Reguler: <span className="text-[#0277BD]">{exportTotals.totalRegularWorkingHours} Jam</span>
@@ -297,8 +303,9 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                   Total Penggunaan Izin ({reportYear})
                 </p>
                 <p className="text-xs font-semibold text-slate-800 leading-relaxed">
-                  Izin Telat: <strong>{izinStats.lateCount} kali</strong> · Izin Urgent:{' '}
-                  <strong>{izinStats.urgentDays} hari</strong>
+                  Izin Telat: <strong>{izinStats.lateCount}x</strong> · Urgent:{' '}
+                  <strong>{izinStats.urgentDays} hr</strong> · Tukar Off:{' '}
+                  <strong className="text-teal-700">{izinStats.swapOffDays} hr</strong>
                 </p>
                 <p className="text-xs font-semibold text-slate-800">
                   Izin Sakit: <strong>{izinStats.sickDays} hari</strong> · Telat Tanpa Izin:{' '}
@@ -334,7 +341,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                       Jam In &amp; Jam Out
                     </th>
                     <th className="py-2.5 px-2.5 border border-slate-300 font-semibold text-right">
-                      Jam Kerja &amp; Lembur (≥20:00)
+                      Jam Kerja &amp; {OVERTIME_RULE_LABEL}
                     </th>
                     <th className="py-2.5 px-2.5 border border-slate-300 font-semibold">
                       Deskripsi Pekerjaan / Keterangan Izin
@@ -355,17 +362,20 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                       </td>
                     </tr>
                   ) : (
-                    logs.map((log) => {
+                    logs.map((rawLog) => {
+                      const log = recalculateAttendanceRecordMetrics(rawLog);
                       const regHours =
                         typeof log.regularHours === 'number'
                           ? log.regularHours
                           : calculateRegularWorkingHours(
                               log.checkInTime,
-                              log.checkOutTime
+                              log.checkOutTime,
+                              log.date
                             );
                       const statusLabel = formatOfficialAttendanceStatus(log);
                       const jamInFormatted = formatAttendanceJamInWithLate(log);
                       const isAlpa = statusLabel === 'Alpa';
+                      const isSwapOff = statusLabel === 'Tukar Off';
                       const isOffOrIzin =
                         statusLabel === 'OFF / CUTI' ||
                         statusLabel === 'Sakit' ||
@@ -382,6 +392,8 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                               className={
                                 isAlpa
                                   ? 'text-rose-700'
+                                  : isSwapOff
+                                  ? 'text-teal-700'
                                   : isOffOrIzin
                                   ? 'text-amber-700'
                                   : statusLabel === 'WFO'
@@ -490,7 +502,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                       colSpan={2}
                       className="py-2.5 px-2.5 border border-slate-300 text-[11px] font-normal text-slate-600"
                     >
-                      Tarif Lembur ≥ 20:00 WIB: {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam
+                      Tarif {OVERTIME_RULE_LABEL}: {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam · Approval Izin: Approval Pak Rio / Ibu Hilda
                     </td>
                   </tr>
                 </tfoot>
@@ -535,7 +547,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                 <div className="pb-3 border-b border-[#0277BD] flex items-center justify-between">
                   <div>
                     <p className="text-[10px] font-extrabold uppercase tracking-wider text-[#0277BD]">
-                      {LEGAL_COMPANY_ENTITY_NAME} — LAMPIRAN AUDIT HR &amp; FINANCE
+                      {LEGAL_COMPANY_ENTITY_NAME} — LAMPIRAN BUKTI ABSENSI &amp; APPROVAL PAK RIO / IBU HILDA
                     </p>
                     <h2 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
                       <Camera className="w-4 h-4 text-[#0277BD]" />

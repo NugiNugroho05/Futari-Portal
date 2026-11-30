@@ -11,10 +11,6 @@
     {
       "path": "/api/reminder-overtime",
       "schedule": "0 13 * * *"
-    },
-    {
-      "path": "/api/auto-end-overtime",
-      "schedule": "20 13 * * *"
     }
   ],
   "rewrites": [

@@ -32,6 +32,8 @@ import {
   buildTeamDashboardExportLogs,
   calculateAttendanceExportTotals,
   calculateRegularWorkingHours,
+  recalculateAttendanceRecordMetrics,
+  OVERTIME_RULE_LABEL,
   formatIDR,
   formatRoomDisplayName,
   getGlassSurfaceClasses,
@@ -576,7 +578,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                 {exportTotals.totalRegularWorkingHours} Jam
               </p>
               <p className="text-[10px] font-mono text-slate-400 truncate">
-                Reguler (&lt; 20:00)
+                Reguler (&lt;20:00 / Wknd &lt;17:00)
               </p>
             </div>
             <Clock className="w-4 h-4 md:w-5 md:h-5 text-[#00B4D8] shrink-0" />
@@ -584,8 +586,8 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
 
           <div className="p-2.5 md:p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0">
             <div className="min-w-0">
-              <p className="text-[10px] md:text-[11px] text-slate-400 truncate">
-                Total Jam Lembur
+              <p className="text-[10px] md:text-[11px] text-slate-400 truncate" title={OVERTIME_RULE_LABEL}>
+                {OVERTIME_RULE_LABEL}
               </p>
               <p
                 data-testid="team-dashboard-overtime-hours"
@@ -618,7 +620,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
         </div>
       </div>
 
-      {/* Exclusive Leave Approval Panel for Finance Division & Executive (Ibu Hilda) */}
+      {/* Exclusive Leave Approval Panel ONLY for Pak Rio & Ibu Hilda (Executive) */}
       {onReviewLeaveRequest && (
         <LeaveApprovalPanel
           currentUser={currentUser}
@@ -709,7 +711,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                   Jam Reguler
                 </th>
                 <th className="py-3 px-3 font-semibold text-right">
-                  Lembur (≥ 20:00)
+                  {OVERTIME_RULE_LABEL}
                 </th>
                 <th className="py-3 px-3 font-semibold text-right">
                   Terlambat (Bln)
@@ -719,19 +721,21 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
             <tbody className="divide-y divide-slate-800/60">
               {filteredMembers.map((member) => {
                 const memberEmailLower = (member.email || '').trim().toLowerCase();
-                const memberLogs = exportableLogs.filter(
-                  (l) =>
-                    l.staffId === member.staffId ||
-                    (Boolean(memberEmailLower) &&
-                      (l.email || '').trim().toLowerCase() === memberEmailLower)
-                );
+                const memberLogs = exportableLogs
+                  .filter(
+                    (l) =>
+                      l.staffId === member.staffId ||
+                      (Boolean(memberEmailLower) &&
+                        (l.email || '').trim().toLowerCase() === memberEmailLower)
+                  )
+                  .map((l) => recalculateAttendanceRecordMetrics(l));
                 const latestLog = memberLogs[0];
                 const regHours = memberLogs.reduce(
                   (sum, l) =>
                     sum +
                     (typeof l.regularHours === 'number'
                       ? l.regularHours
-                      : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime)),
+                      : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime, l.date)),
                   0
                 );
                 const otHours = memberLogs.reduce(
@@ -989,7 +993,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                   </div>
 
                   <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>
-                    <p className="text-[11px] text-slate-400">Total Jam Lembur (≥ 20:00)</p>
+                    <p className="text-[11px] text-slate-400">{OVERTIME_RULE_LABEL}</p>
                     <p className="text-base font-bold font-mono mt-0.5 text-amber-400">
                       {detailMemberTotals.totalOvertimeHours} Jam
                     </p>
@@ -1021,14 +1025,15 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                           <th className="py-2.5 px-3 font-semibold">Status</th>
                           <th className="py-2.5 px-3 font-semibold">Jam In &amp; Out</th>
                           <th className="py-2.5 px-3 font-semibold text-right">Jam Kerja</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Lembur (≥ 20:00)</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">{OVERTIME_RULE_LABEL}</th>
                           <th className="py-2.5 px-3 font-semibold">Deskripsi / Keterangan Izin</th>
                           <th className="py-2.5 px-3 font-semibold">Foto &amp; Bukti</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
                         {detailMemberLogs.length > 0 ? (
-                          detailMemberLogs.map((log) => {
+                          detailMemberLogs.map((rawLog) => {
+                            const log = recalculateAttendanceRecordMetrics(rawLog);
                             const statusText = formatOfficialAttendanceStatus(log);
                             const jamInText = formatAttendanceJamInWithLate(log);
                             const descText = getAttendanceJobDescription(log);
@@ -1039,6 +1044,8 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                                 ? 'bg-amber-500/20 text-amber-400'
                                 : statusText === 'Sakit'
                                 ? 'bg-purple-500/20 text-purple-300'
+                                : statusText === 'Tukar Off'
+                                ? 'bg-teal-500/20 text-teal-300'
                                 : statusText === 'Izin Telat' || statusText === 'Izin Urgent'
                                 ? 'bg-sky-500/20 text-sky-300'
                                 : statusText === 'WFO'
@@ -1060,7 +1067,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                                   <span className="text-slate-300">{log.checkOutTime || '-'}</span>
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#00B4D8] whitespace-nowrap">
-                                  {log.regularHours ?? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime)} Jam
+                                  {log.regularHours ?? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date)} Jam
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                                   <span className={Number(log.overtimeHours) > 0 ? 'text-emerald-400 font-bold' : 'text-slate-400'}>

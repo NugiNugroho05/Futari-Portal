@@ -156,11 +156,11 @@ export async function runReminderOvertime() {
           Waktu telah menunjukkan pukul <strong>20:00 WIB</strong>. Anda masih tercatat <strong>Checked-In</strong> dan belum melakukan konfirmasi lembur (<code>is_overtime = false</code>).
         </p>
         <p style="font-size: 14px; line-height: 1.6; color: #fde68a;">
-          <strong>PENTING:</strong> Apabila Anda sedang lembur, segera buka Futari Portal dan klik tombol <strong>"Ya, Saya Lembur"</strong> sebelum pukul <strong>20:20 WIB</strong>. Jika tidak ada konfirmasi hingga pukul 20:20 WIB, sistem akan otomatis melakukan <em>Auto Check-Out</em> tanpa perhitungan lembur.
+          <strong>PENGINGAT:</strong> Jam lembur dihitung mulai pukul <strong>20:00 WIB</strong> pada hari kerja (Senin–Jumat) dan pukul <strong>17:00 WIB</strong> pada akhir pekan (Sabtu–Minggu). Jika Anda sudah selesai bekerja, silakan klik tombol <strong>Check-Out</strong> secara manual di Futari Portal dan lengkapi <strong>Deskripsi Pekerjaan Hari Ini</strong>.
         </p>
         <div style="margin: 24px 0;">
           <a href="${PORTAL_URL}" style="display: inline-block; padding: 12px 22px; background: linear-gradient(90deg, #d97706, #f59e0b); color: #0f172a; text-decoration: none; font-weight: 800; font-size: 14px; border-radius: 10px;">
-            Konfirmasi Lembur atau Check-Out di Futari Portal
+            Buka Futari Portal untuk Konfirmasi Lembur / Check-Out
           </a>
         </div>
         <p style="font-size: 12px; color: #94a3b8; margin-top: 20px;">
@@ -172,7 +172,7 @@ export async function runReminderOvertime() {
     const delivery = await sendResendEmail({
       to: email,
       subject:
-        '[Futari Portal] PENTING: Konfirmasi Lembur Pukul 20:00 WIB (Auto-End 20:20 WIB)',
+        '[Futari Portal] Pengingat Konfirmasi Lembur & Check-Out Manual (Isi Deskripsi Pekerjaan)',
       html,
     });
 

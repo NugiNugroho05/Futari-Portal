@@ -7,7 +7,6 @@ import {
   Presentation,
   CheckSquare,
   Video,
-  MessageSquare,
   HardDrive,
   Users,
   ExternalLink,
@@ -25,7 +24,7 @@ interface WorkspaceHubPanelProps {
 }
 
 interface PendingWorkspaceMutation {
-  service: 'calendar' | 'gmail' | 'tasks' | 'meet' | 'slides' | 'chat';
+  service: 'calendar' | 'gmail' | 'tasks' | 'meet' | 'slides';
   label: string;
   description: string;
   payload: Record<string, string>;
@@ -277,7 +276,7 @@ export const WorkspaceHubPanel: React.FC<WorkspaceHubPanelProps> = ({
             <div className="flex items-center gap-2.5">
               <HardDrive className="w-5 h-5 text-[#00B4D8]" />
               <h3 className="text-sm font-semibold">
-                Drive, Docs, Sheets, Chat & Contacts
+                Drive, Docs, Sheets &amp; Contacts
               </h3>
             </div>
             <p className="text-xs text-slate-400 mt-2">
@@ -291,10 +290,6 @@ export const WorkspaceHubPanel: React.FC<WorkspaceHubPanelProps> = ({
             <span>·</span>
             <span className="flex items-center gap-1">
               <FileSpreadsheet className="w-3.5 h-3.5" /> Sheets
-            </span>
-            <span>·</span>
-            <span className="flex items-center gap-1">
-              <MessageSquare className="w-3.5 h-3.5" /> Chat
             </span>
             <span>·</span>
             <span className="flex items-center gap-1">

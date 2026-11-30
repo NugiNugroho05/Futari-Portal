@@ -81,7 +81,7 @@ async function startServer() {
     }
   });
 
-  // 20:20 WIB (13:20 UTC) Auto-End Overtime System (auto checks out unconfirmed users)
+  // Disabled Auto-End Overtime Endpoint (Check-Out must ALWAYS be manual with mandatory job description)
   app.all('/api/auto-end-overtime', async (_req, res) => {
     try {
       const payload = await runAutoEndOvertime();
@@ -89,7 +89,7 @@ async function startServer() {
     } catch (error: any) {
       res.status(500).json({
         ok: false,
-        message: error?.message || 'Failed to execute 20:20 WIB auto-end overtime',
+        message: error?.message || 'Failed to execute auto-end overtime status endpoint',
         timestamp: new Date().toISOString(),
       });
     }

@@ -8,7 +8,9 @@ import {
   LEGAL_COMPANY_ENTITY_NAME,
   FUTARI_HQ_ADDRESS,
   formatIDR,
+  OVERTIME_RULE_LABEL,
   calculateRegularWorkingHours,
+  recalculateAttendanceRecordMetrics,
   calculateAttendanceExportTotals,
   calculateEmployeeLeaveQuota,
   getAttendanceJobDescription,
@@ -322,6 +324,10 @@ async function renderMultiPageAttendancePdf(
   const sickDays =
     quota.sickWithoutLetterUsedDays + quota.sickWithLetterDays ||
     logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Sakit').length;
+  const swapOffDays =
+    quota.swapOffDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Tukar Off')
+      .length;
 
   const pages: RenderedPdfPageSpec[] = [];
 
@@ -419,8 +425,8 @@ async function renderMultiPageAttendancePdf(
       ctx.fillRect(marginX, y, boxW, boxH);
       ctx.strokeRect(marginX, y, boxW, boxH);
       ctx.fillStyle = '#0277BD';
-      ctx.font = 'bold 12px sans-serif';
-      ctx.fillText('TOTAL JAM KERJA & LEMBUR (>=20:00)', marginX + 14, y + 24);
+      ctx.font = 'bold 11px sans-serif';
+      ctx.fillText(OVERTIME_RULE_LABEL.toUpperCase(), marginX + 14, y + 24);
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 16px monospace';
       ctx.fillText(
@@ -445,21 +451,21 @@ async function renderMultiPageAttendancePdf(
       ctx.fillRect(box2X, y, boxW, boxH);
       ctx.strokeRect(box2X, y, boxW, boxH);
       ctx.fillStyle = '#b45309';
-      ctx.font = 'bold 12px sans-serif';
+      ctx.font = 'bold 11.5px sans-serif';
       ctx.fillText(
-        `TOTAL PENGGUNAAN IZIN (${reportYear})`,
+        `PENGGUNAAN IZIN (${reportYear}) · APPROVAL PAK RIO / IBU HILDA`,
         box2X + 14,
         y + 24
       );
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 13.5px sans-serif';
+      ctx.font = 'bold 12px sans-serif';
       ctx.fillText(
-        `Izin Telat (${lateExcuseCount}x) · Izin Urgent (${urgentDays} hr)`,
+        `Telat (${lateExcuseCount}x) · Urgent (${urgentDays} hr) · Tukar Off (${swapOffDays} hr)`,
         box2X + 14,
         y + 50
       );
       ctx.fillText(
-        `Izin Sakit (${sickDays} hr) · Telat: ${exportTotals.totalLateMinutes} mnt`,
+        `Izin Sakit (${sickDays} hr) · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt`,
         box2X + 14,
         y + 73
       );
@@ -493,8 +499,15 @@ async function renderMultiPageAttendancePdf(
     let cx = marginX;
     colHeaders.forEach((h, i) => {
       ctx.fillStyle = '#ffffff';
-      ctx.font = 'bold 13px sans-serif';
-      ctx.fillText(h, cx + 10, y + 26);
+      if (i === 3) {
+        ctx.font = 'bold 11.5px sans-serif';
+        ctx.fillText('Jam Kerja & Jam Lembur', cx + 8, y + 18);
+        ctx.font = '10px sans-serif';
+        ctx.fillText('(>=20:00 / Weekend >=17:00)', cx + 8, y + 34);
+      } else {
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText(h, cx + 10, y + 26);
+      }
       cx += colWidths[i];
     });
     y += headerH;
@@ -515,7 +528,8 @@ async function renderMultiPageAttendancePdf(
       );
       y += 64;
     } else {
-      chunk.forEach((log, idx) => {
+      chunk.forEach((rawLog, idx) => {
+        const log = recalculateAttendanceRecordMetrics(rawLog);
         ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
         ctx.fillRect(marginX, y, contentW, rowH);
         ctx.strokeStyle = '#cbd5e1';
@@ -539,11 +553,13 @@ async function renderMultiPageAttendancePdf(
         ctx.fillText(log.date, cellX + 10, y + 32);
         cellX += colWidths[0];
 
-        // 2. Status (`WFO`, `WFE`, `Izin Telat`, `Izin Urgent`, `Sakit`, `OFF / CUTI`, `Alpa`)
+        // 2. Status (`WFO`, `WFE`, `Tukar Off`, `Izin Telat`, `Izin Urgent`, `Sakit`, `OFF / CUTI`, `Alpa`)
         const statusStr = formatOfficialAttendanceStatus(log);
         ctx.fillStyle =
           statusStr === 'Alpa'
             ? '#be123c'
+            : statusStr === 'Tukar Off'
+            ? '#0f766e'
             : statusStr === 'OFF / CUTI' ||
               statusStr === 'Sakit' ||
               statusStr === 'Izin Urgent' ||
@@ -569,11 +585,11 @@ async function renderMultiPageAttendancePdf(
         ctx.fillText(`Out: ${log.checkOutTime || '-'}`, cellX + 8, y + 50);
         cellX += colWidths[2];
 
-        // 4. Jam Kerja & Lembur (>=20:00)
+        // 4. Jam Kerja & Jam Lembur (>=20:00 / Weekend >=17:00)
         const regHours =
           typeof log.regularHours === 'number'
             ? log.regularHours
-            : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
+            : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date);
         ctx.fillStyle = '#0277BD';
         ctx.font = 'bold 13px monospace';
         ctx.fillText(`Kerja : ${regHours} Jam`, cellX + 8, y + 28);
@@ -657,18 +673,19 @@ async function renderMultiPageAttendancePdf(
       ctx.strokeRect(marginX, y, contentW, 46);
 
       ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 13.5px sans-serif';
+      ctx.font = 'bold 12.5px sans-serif';
       ctx.fillText(
-        `TOTAL REKAPITULASI (${logs.length} Baris · Total Telat Tanpa Izin: ${exportTotals.totalLateMinutes} menit)`,
+        `TOTAL REKAPITULASI (${logs.length} Baris · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt)`,
         marginX + 14,
         y + 28
       );
       ctx.fillStyle = '#0277BD';
+      ctx.font = 'bold 12px sans-serif';
       ctx.fillText(
-        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam  |  Lembur (>=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
           exportTotals.totalOvertimePay
         )})`,
-        marginX + 610,
+        marginX + 495,
         y + 28
       );
       y += 78;
@@ -930,16 +947,17 @@ export async function exportMonthlyAttendanceReportPDF(
           `Nama Karyawan   : ${employee.name} (${employee.role} - ${employee.divisionLabel})`,
           `Atasan Langsung : ${employee.supervisor || '-'}`,
           `Periode Siklus  : ${cycleLabel}`,
-          `Total Jam Kerja : ${exportTotals.totalRegularWorkingHours} Jam | Lembur (>=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+          `Total Jam Kerja : ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
             exportTotals.totalOvertimePay
           )})`,
           `Total Terlambat : ${exportTotals.totalLateMinutes} Menit`,
           `--------------------------------------------------------------------------------`,
-          ...logs.map((l, idx) => {
+          ...logs.map((rawLog, idx) => {
+            const l = recalculateAttendanceRecordMetrics(rawLog);
             const regHours =
               typeof l.regularHours === 'number'
                 ? l.regularHours
-                : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime);
+                : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime, l.date);
             return `${idx + 1}. ${l.date} | ${formatOfficialAttendanceStatus(
               l
             )} | In: ${formatAttendanceJamInWithLate(l)} | Out: ${
@@ -998,7 +1016,7 @@ export async function exportMonthlyAttendanceReportPDF(
     title: `Formulir Absensi PDF (${LEGAL_COMPANY_ENTITY_NAME}) — ${employee.name}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `PDF (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Total Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+    summaryMessage: `PDF (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
       exportTotals.totalOvertimePay
     )}).`,
   };
@@ -1142,6 +1160,10 @@ export async function exportMonthlyAttendanceReportExcel(
   const sickDays =
     quota.sickWithoutLetterUsedDays + quota.sickWithLetterDays ||
     logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Sakit').length;
+  const swapOffDays =
+    quota.swapOffDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Tukar Off')
+      .length;
 
   let cloudUrl: string | undefined;
 
@@ -1235,9 +1257,9 @@ export async function exportMonthlyAttendanceReportExcel(
 
   // Row 6-7: Blok Ringkasan Kuota & Total Izin
   ws.mergeCells('A6:C6');
-  ws.getCell('A6').value = 'RINGKASAN JAM KERJA & LEMBUR (>= 20:00)';
+  ws.getCell('A6').value = `RINGKASAN JAM KERJA & ${OVERTIME_RULE_LABEL.toUpperCase()}`;
   ws.mergeCells('D6:F6');
-  ws.getCell('D6').value = `TOTAL PENGGUNAAN IZIN (${reportYear})`;
+  ws.getCell('D6').value = `TOTAL PENGGUNAAN IZIN (${reportYear}) · APPROVAL PAK RIO / IBU HILDA`;
   ws.mergeCells('G6:I6');
   ws.getCell('G6').value = `SISA CUTI TAHUNAN (${reportYear})`;
   ws.getRow(6).height = 20;
@@ -1253,7 +1275,7 @@ export async function exportMonthlyAttendanceReportExcel(
     exportTotals.totalOvertimePay
   )})`;
   ws.mergeCells('D7:F7');
-  ws.getCell('D7').value = `Izin Telat (${lateExcuseCount} kali) · Izin Urgent (${urgentDays} hari) · Izin Sakit (${sickDays} hari) · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt`;
+  ws.getCell('D7').value = `Izin Telat (${lateExcuseCount}x) · Urgent (${urgentDays} hr) · Tukar Off (${swapOffDays} hr) · Sakit (${sickDays} hr) · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt`;
   ws.mergeCells('G7:I7');
   ws.getCell('G7').value = `Sisa ${quota.annualRemainingDays} / ${quota.annualQuotaTotal} Hari (${quota.nextResetLabel})`;
   ws.getRow(7).height = 26;
@@ -1283,7 +1305,7 @@ export async function exportMonthlyAttendanceReportExcel(
     'Status',
     'Jam In',
     'Jam Out',
-    'Jam Kerja & Lembur (>=20:00)',
+    `Jam Kerja & ${OVERTIME_RULE_LABEL}`,
     'Deskripsi Pekerjaan / Keterangan Izin',
     'Foto Timestamp In',
     'Foto Timestamp Out',
@@ -1304,7 +1326,7 @@ export async function exportMonthlyAttendanceReportExcel(
 
   // Populate Attendance & Leave Rows + Embed Photo Thumbnails Inside Cells
   for (let i = 0; i < logs.length; i++) {
-    const log = logs[i];
+    const log = recalculateAttendanceRecordMetrics(logs[i]);
     const rIdx = headerRowIdx + 1 + i;
     const row = ws.getRow(rIdx);
     const statusLabel = formatOfficialAttendanceStatus(log);
@@ -1312,7 +1334,7 @@ export async function exportMonthlyAttendanceReportExcel(
     const regHours =
       typeof log.regularHours === 'number'
         ? log.regularHours
-        : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
+        : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date);
     const hoursText = `Kerja: ${regHours} Jam\nLembur: ${log.overtimeHours} Jam (${formatIDR(
       log.overtimePay
     )})`;
@@ -1420,7 +1442,7 @@ export async function exportMonthlyAttendanceReportExcel(
     `Reguler: ${exportTotals.totalRegularWorkingHours}j | Lembur: ${exportTotals.totalOvertimeHours}j (${formatIDR(
       exportTotals.totalOvertimePay
     )})`,
-    'Tarif Lembur >= 20:00 WIB: IDR 7.000 / jam',
+    `Tarif ${OVERTIME_RULE_LABEL}: IDR 7.000 / jam · Approval Izin: Approval Pak Rio / Ibu Hilda`,
     '',
     '',
     '',
@@ -1498,7 +1520,7 @@ export async function exportMonthlyAttendanceReportExcel(
     title: `Formulir Absensi Excel (.xlsx) — ${employee.name}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `Excel (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Total Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+    summaryMessage: `Excel (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
       exportTotals.totalOvertimePay
     )}) beserta thumbnail foto tertanam.`,
   };
@@ -1876,7 +1898,7 @@ export async function exportPettyCashExcelWithImages(
 }
 
 export async function executeWorkspaceAction(
-  service: 'calendar' | 'gmail' | 'tasks' | 'meet' | 'slides' | 'chat' | 'drive' | 'contacts',
+  service: 'calendar' | 'gmail' | 'tasks' | 'meet' | 'slides' | 'drive' | 'contacts',
   payload: Record<string, string>
 ): Promise<{ ok: boolean; message: string; externalUrl?: string }> {
   const token = await getAccessToken();
@@ -1928,15 +1950,6 @@ export async function executeWorkspaceAction(
   return {
     ok: true,
     message: `Aksi ${service.toUpperCase()} berhasil disinkronkan.`,
-  };
-}
-
-export async function postToGoogleChatSpace(
-  messageText: string
-): Promise<{ ok: boolean; message: string }> {
-  return {
-    ok: true,
-    message: `Pesan "${messageText.slice(0, 60)}..." berhasil disinkronkan ke Futari General Chat.`,
   };
 }
 

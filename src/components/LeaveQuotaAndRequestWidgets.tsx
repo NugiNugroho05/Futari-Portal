@@ -27,7 +27,7 @@ import {
   countInclusiveLeaveDays,
   doesLeaveBelongToEmployee,
   formatLeaveBadgeTitle,
-  canApproveLeaveRequests,
+  canApproveLeave,
   getLeaveApproverRole,
   toJakartaDateKey,
 } from '../utils/futariLogic';
@@ -35,6 +35,7 @@ import { uploadPortalAttachment } from '../utils/portalStorage';
 
 export interface LeaveSubmissionPayload {
   requestType: LeaveRequestTypeCode;
+  workedDate?: string | null;
   startDate: string;
   endDate: string;
   estimatedArrivalTime?: string | null;
@@ -110,12 +111,12 @@ export const LeaveQuotaSummaryWidget: React.FC<LeaveQuotaSummaryWidgetProps> = (
             className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-sm inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>Ajukan Izin / Cuti / Sakit / Telat</span>
+            <span>Ajukan Izin / Cuti / Sakit / Tukar Off</span>
           </button>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3 items-stretch">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 md:gap-3 items-stretch">
         {/* 1. Sisa Cuti Tahunan */}
         <div
           data-testid="quota-card-annual-leave"
@@ -220,6 +221,31 @@ export const LeaveQuotaSummaryWidget: React.FC<LeaveQuotaSummaryWidgetProps> = (
             Periode ini · Wajib bukti WA
           </p>
         </button>
+
+        {/* 5. Tukar Off / Event (Active Payroll Cycle Usage) */}
+        <button
+          type="button"
+          data-testid="quota-card-swap-off"
+          onClick={() => onOpenRequestModal('SWAP_OFF')}
+          className={`col-span-2 sm:col-span-1 h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+            isDark
+              ? 'bg-slate-950/70 border-slate-800 hover:border-teal-500/50'
+              : 'bg-teal-50/50 border-teal-200/70 hover:border-teal-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+              Tukar Off (Event)
+            </span>
+            <RefreshCw className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+          </div>
+          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-teal-400 mt-1.5 leading-tight">
+            {periodUsage.swapOffDays} Hari
+          </p>
+          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
+            Periode ini · Non-potong cuti
+          </p>
+        </button>
       </div>
     </div>
   );
@@ -247,6 +273,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
   const todayStr = useMemo(() => toJakartaDateKey(new Date()), []);
   const [requestType, setRequestType] =
     useState<LeaveRequestTypeCode>(initialType);
+  const [workedDate, setWorkedDate] = useState<string>(todayStr);
   const [startDate, setStartDate] = useState<string>(todayStr);
   const [endDate, setEndDate] = useState<string>(todayStr);
   const [hasDoctorNote, setHasDoctorNote] = useState<boolean>(false);
@@ -290,6 +317,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
   const isAttachmentRequired =
     requestType === 'LATE' ||
     requestType === 'URGENT_LEAVE' ||
+    requestType === 'SWAP_OFF' ||
     (requestType === 'SICK' && hasDoctorNote);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -313,6 +341,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
       employee: currentUser,
       existingLeaves: leaves,
       requestType,
+      workedDate: requestType === 'SWAP_OFF' ? workedDate : null,
       startDate,
       endDate: effectiveEndDate,
       reason,
@@ -340,6 +369,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
 
       await onSubmitRequest({
         requestType,
+        workedDate: requestType === 'SWAP_OFF' ? workedDate : null,
         startDate,
         endDate: effectiveEndDate,
         estimatedArrivalTime:
@@ -355,8 +385,10 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
       if (fileInputRef.current) fileInputRef.current.value = '';
       setSuccessMsg(
         requestType === 'LATE'
-          ? 'Pengajuan Izin Datang Telat tersimpan (PENDING). Tetap lakukan Photo Check-In saat tiba di kantor — sistem otomatis mencatat status "Izin Telat" (bukan Telat).'
-          : 'Pengajuan berhasil dikirim ke Finance & Ibu Hilda (status: PENDING). Perlindungan rekap absensi langsung aktif.'
+          ? 'Pengajuan Izin Datang Telat tersimpan (PENDING · Menunggu Approval Pak Rio / Ibu Hilda). Tetap lakukan Photo Check-In saat tiba di kantor — sistem otomatis mencatat status "Izin Telat" (bukan Telat).'
+          : requestType === 'SWAP_OFF'
+          ? 'Pengajuan Tukar Off (Event) berhasil dikirim (status: PENDING · Approval Pak Rio / Ibu Hilda). Tidak memotong cuti tahunan & otomatis tampil di Calendar kantor saat APPROVED.'
+          : 'Pengajuan berhasil dikirim untuk Approval Pak Rio / Ibu Hilda (status: PENDING). Perlindungan rekap absensi langsung aktif.'
       );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Gagal mengirim pengajuan izin/cuti.');
@@ -387,7 +419,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
           <div>
             <h2 className="text-base sm:text-lg font-bold font-display flex items-center gap-2">
               <FileCheck2 className="w-5 h-5 text-[#00B4D8] shrink-0" />
-              <span>Form Pengajuan Cuti, Sakit, Izin Urgent &amp; Izin Telat</span>
+              <span>Form Pengajuan Cuti, Sakit, Izin Urgent, Telat &amp; Tukar Off</span>
             </h2>
             <p className={`text-xs mt-0.5 ${mutedText}`}>
               Sisa Cuti Tahunan ({currentYear}):{' '}
@@ -397,7 +429,8 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
               · Sisa Sakit Tanpa Surat:{' '}
               <strong className="text-emerald-400 font-mono">
                 {quota.sickWithoutLetterRemainingDays}/{quota.sickWithoutLetterTotal} Hari
-              </strong>
+              </strong>{' '}
+              · <span className="text-amber-400 font-semibold">Approval Pak Rio / Ibu Hilda</span>
             </p>
           </div>
           <button
@@ -415,7 +448,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
             <label className="block text-xs font-semibold mb-1.5">
               Pilih Tipe Pengajuan
             </label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
               {(
                 [
                   {
@@ -437,6 +470,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     code: 'LATE',
                     title: 'Izin Telat',
                     sub: 'Bukti WA + Jam Tiba',
+                  },
+                  {
+                    code: 'SWAP_OFF',
+                    title: 'Tukar Off (Event)',
+                    sub: 'Ganti Libur Event',
                   },
                 ] as const
               ).map((opt) => (
@@ -578,12 +616,44 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
             </div>
           )}
 
-          {/* 4. Date Range for Multi-day Leave/Sick/Urgent */}
+          {/* 3B. Tukar Off (Event) Worked Date Input */}
+          {requestType === 'SWAP_OFF' && (
+            <div
+              data-testid="swap-off-worked-date-section"
+              className={`p-3.5 rounded-xl border space-y-2.5 ${
+                isDark
+                  ? 'bg-teal-500/10 border-teal-500/30'
+                  : 'bg-teal-50 border-teal-200'
+              }`}
+            >
+              <p className="text-xs text-teal-400 font-semibold leading-relaxed">
+                Tukar Off untuk karyawan yang bertugas saat hari libur / weekend karena event:{' '}
+                <strong>tidak memotong jatah Cuti Tahunan (12 hari/tahun)</strong>, tidak dihitung Alpa/Telat selama PENDING/APPROVED, dan otomatis tampil di Calendar kantor saat APPROVED.
+              </p>
+              <div>
+                <label className="block text-xs font-semibold mb-1">
+                  Tanggal Masuk Event (Hari Libur / Weekend) *
+                </label>
+                <input
+                  type="date"
+                  required
+                  data-testid="swap-off-worked-date-input"
+                  value={workedDate}
+                  onChange={(e) => setWorkedDate(e.target.value)}
+                  className={`w-full sm:max-w-xs px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 4. Date Range for Multi-day Leave/Sick/Urgent/Swap Off */}
           {requestType !== 'LATE' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-medium mb-1">
-                  Tanggal Mulai
+                  {requestType === 'SWAP_OFF'
+                    ? 'Tanggal Mulai Libur Pengganti *'
+                    : 'Tanggal Mulai'}
                 </label>
                 <input
                   type="date"
@@ -598,7 +668,9 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
               </div>
               <div>
                 <label className="block text-xs font-medium mb-1">
-                  Tanggal Selesai ({requestedDays} Hari)
+                  {requestType === 'SWAP_OFF'
+                    ? `Tanggal Selesai Libur Pengganti (${requestedDays} Hari) *`
+                    : `Tanggal Selesai (${requestedDays} Hari)`}
                 </label>
                 <input
                   type="date"
@@ -615,7 +687,9 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
           {/* 5. Reason */}
           <div>
             <label className="block text-xs font-medium mb-1">
-              Alasan Pengajuan &amp; Keterangan Handover *
+              {requestType === 'SWAP_OFF'
+                ? 'Nama Event / Alasan Tukar Off *'
+                : 'Alasan Pengajuan & Keterangan Handover *'}
             </label>
             <textarea
               rows={2}
@@ -626,6 +700,8 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
               placeholder={
                 requestType === 'LATE'
                   ? 'Contoh: Kereta gangguan sinyal / ban bocor, sudah izin ke grup WA tim...'
+                  : requestType === 'SWAP_OFF'
+                  ? 'Contoh: Masuk kerja Event Launching Klien X di JCC pada hari Sabtu/Minggu...'
                   : 'Jelaskan alasan pengajuan dan personel backup tugas...'
               }
               className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
@@ -641,6 +717,8 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                 ? 'Upload Foto / Scan Surat Dokter (Wajib) *'
                 : requestType === 'URGENT_LEAVE'
                 ? 'Upload Bukti Lampiran Izin Urgent (Wajib) *'
+                : requestType === 'SWAP_OFF'
+                ? 'Upload Bukti / Jadwal Event (Wajib) *'
                 : 'Lampiran Dokumen Pendukung (Opsional)'}
             </label>
             <input
@@ -770,6 +848,9 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                           )}
                         </span>
                         <span className="font-mono text-[11px] text-[#00B4D8]">
+                          {req.requestType === 'SWAP_OFF' && req.workedDate
+                            ? `Masuk Event: ${req.workedDate} → Libur: `
+                            : ''}
                           {req.startDate}
                           {req.endDate && req.endDate !== req.startDate
                             ? ` s/d ${req.endDate}`
@@ -782,9 +863,18 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                       <p className={`text-[11px] break-words ${mutedText}`}>
                         {req.reason}
                       </p>
+                      <p className="text-[10px] font-mono text-sky-400">
+                        {st === 'PENDING'
+                          ? 'Menunggu Approval Pak Rio / Ibu Hilda'
+                          : `Approval Pak Rio / Ibu Hilda${
+                              req.reviewedBy || req.approvedByExec
+                                ? ` (${req.reviewedBy || req.approvedByExec})`
+                                : ''
+                            }`}
+                      </p>
                       {req.reviewNote && (
                         <p className="text-[11px] text-amber-400">
-                          Catatan Reviewer ({req.reviewedBy || 'Approver'}):{' '}
+                          Catatan ({req.reviewedBy || 'Pak Rio / Ibu Hilda'}):{' '}
                           {req.reviewNote}
                         </p>
                       )}
@@ -843,7 +933,7 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
   onReviewLeaveRequest,
   isDark,
 }) => {
-  const canApprove = canApproveLeaveRequests(currentUser);
+  const canApprove = canApproveLeave(currentUser);
   const approverTier = getLeaveApproverRole(currentUser);
   const [statusFilter, setStatusFilter] = useState<
     'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'
@@ -900,7 +990,7 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
 
   return (
     <section
-      data-testid="finance-exec-leave-approval-panel"
+      data-testid="rio-hilda-leave-approval-panel"
       className={`p-4 sm:p-6 rounded-2xl ${surfaceCard} space-y-4`}
     >
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-700/40 pb-3">
@@ -909,10 +999,10 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
             <span className="px-2.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                APPROVAL IZIN ·{' '}
-                {approverTier === 'FINANCE'
-                  ? 'DIVISI FINANCE'
-                  : 'EXECUTIVE (IBU HILDA)'}
+                APPROVAL PAK RIO / IBU HILDA ·{' '}
+                {approverTier === 'RIO'
+                  ? 'PAK RIO (OPERATIONAL)'
+                  : 'IBU HILDA (EXECUTIVE)'}
               </span>
             </span>
             {pendingCount > 0 && (
@@ -922,10 +1012,10 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
             )}
           </div>
           <h2 className="text-base sm:text-lg font-bold font-display mt-1">
-            Panel Approval Pengajuan Cuti, Sakit, Izin Urgent &amp; Izin Telat
+            Panel Approval Pengajuan Cuti, Sakit, Izin Urgent, Telat &amp; Tukar Off
           </h2>
           <p className={`text-xs ${mutedText}`}>
-            Verifikasi bukti lampiran (Screenshot WA / Surat Dokter) serta sisa kuota tahunan pemohon.
+            Approval Pak Rio / Ibu Hilda (Single-Approval: cukup diproses salah satu untuk menyelesaikan status APPROVED / REJECTED).
           </p>
         </div>
 
@@ -1027,22 +1117,47 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                       </span>
                     </div>
 
-                    <p className="font-mono text-[#00B4D8]">
-                      Tanggal: <strong>{req.startDate}</strong>
-                      {req.endDate && req.endDate !== req.startDate
-                        ? ` s/d ${req.endDate} (${days} hari)`
-                        : req.requestType === 'LATE'
-                        ? ` · Est. Tiba: ${req.estimatedArrivalTime || '-'} WIB`
-                        : ` (${days} hari)`}
-                    </p>
+                    {req.requestType === 'SWAP_OFF' ? (
+                      <div className="space-y-0.5 font-mono text-[#00B4D8]">
+                        <p className="text-teal-400">
+                          Tanggal Masuk Event:{' '}
+                          <strong>{req.workedDate || '-'}</strong>
+                        </p>
+                        <p>
+                          Tanggal Libur Pengganti:{' '}
+                          <strong>{req.startDate}</strong>
+                          {req.endDate && req.endDate !== req.startDate
+                            ? ` s/d ${req.endDate} (${days} hari)`
+                            : ` (${days} hari)`}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="font-mono text-[#00B4D8]">
+                        Tanggal: <strong>{req.startDate}</strong>
+                        {req.endDate && req.endDate !== req.startDate
+                          ? ` s/d ${req.endDate} (${days} hari)`
+                          : req.requestType === 'LATE'
+                          ? ` · Est. Tiba: ${req.estimatedArrivalTime || '-'} WIB`
+                          : ` (${days} hari)`}
+                      </p>
+                    )}
 
                     <p className="leading-relaxed break-words">
-                      <span className={mutedText}>Alasan: </span>
+                      <span className={mutedText}>
+                        {req.requestType === 'SWAP_OFF'
+                          ? 'Event / Alasan: '
+                          : 'Alasan: '}
+                      </span>
                       <strong>{req.reason}</strong>
                     </p>
 
                     {/* Quota Indicator Pills for Reviewer */}
                     <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {req.requestType === 'SWAP_OFF' && (
+                        <span className="px-2 py-0.5 rounded bg-teal-500/15 border border-teal-500/35 text-[10px] font-mono font-bold text-teal-300">
+                          Tukar Off · Non-Potong Cuti 12 Hari
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-[10px] font-mono text-sky-300">
                         Sisa Cuti {reqYear}: {empQuota.annualRemainingDays}/12 hr
                       </span>
@@ -1050,14 +1165,10 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                         Sisa Sakit (Tanpa Surat):{' '}
                         {empQuota.sickWithoutLetterRemainingDays}/3 hr
                       </span>
-                      {req.approvedByFinance && (
-                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-[10px] text-emerald-300">
-                          Finance: {req.approvedByFinance}
-                        </span>
-                      )}
-                      {req.approvedByExec && (
+                      {(req.reviewedBy || req.approvedByExec) && (
                         <span className="px-2 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300">
-                          Exec: {req.approvedByExec}
+                          Approval Pak Rio / Ibu Hilda:{' '}
+                          {req.reviewedBy || req.approvedByExec}
                         </span>
                       )}
                     </div>

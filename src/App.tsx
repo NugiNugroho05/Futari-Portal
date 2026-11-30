@@ -26,7 +26,6 @@ import {
   Receipt,
   ShieldCheck,
   ExternalLink,
-  MessageSquare,
   Calendar as CalendarIcon,
   User as UserIcon,
   Users,
@@ -52,7 +51,6 @@ import {
   INITIAL_PETTY_CASH_EVENTS,
   INITIAL_PETTY_CASH_EXPENSES,
   INITIAL_ATTENDANCE_LOGS,
-  INITIAL_CHAT_MESSAGES,
   INITIAL_LEAVE_RECORDS,
   INITIAL_CALENDAR_EVENTS,
   INITIAL_DAILY_CHECKLISTS,
@@ -64,7 +62,6 @@ import {
   AttendanceRecord,
   PettyCashRecord,
   EventBudgetRecord,
-  ChatMessageItem,
   LeaveRecordItem,
   CalendarEventItem,
   DailyChecklistRecord,
@@ -74,6 +71,9 @@ import {
   WorkTaskItem,
   calculateLateMinutes,
   calculateOvertime,
+  isWeekendJakartaDate,
+  recalculateAttendanceRecordMetrics,
+  OVERTIME_RULE_LABEL,
   getActivePayrollCycle,
   getRecentPayrollCycles,
   formatCustomDateRangeLabel,
@@ -180,8 +180,7 @@ import {
   mapSupabaseLeaveRequestToRecord,
   encodeLeaveReasonWithSickMode,
   encodeLeaveAttachmentUrlWithMeta,
-  getLeaveApproverRole,
-  canApproveLeaveRequests,
+  canApproveLeave,
   isVehicleApprover,
   BreakModeType,
   normalizeBreakMode,
@@ -201,7 +200,6 @@ import {
 import { VirtualOffice3D } from './components/VirtualOffice3D';
 import { PhotoWatermarkModal } from './components/PhotoWatermarkModal';
 import { AttendanceReportViewerModal } from './components/AttendanceReportViewerModal';
-import { CoworkerChatTab } from './components/CoworkerChatTab';
 import { LeaveCalendarTab } from './components/LeaveCalendarTab';
 import { ProfileTab } from './components/ProfileTab';
 import { UserManagementTab } from './components/UserManagementTab';
@@ -216,6 +214,7 @@ import { TeamAttendanceDashboardTab } from './components/TeamAttendanceDashboard
 import {
   LeaveQuotaSummaryWidget,
   LeaveRequestModal,
+  LeaveApprovalPanel,
   LeaveSubmissionPayload,
 } from './components/LeaveQuotaAndRequestWidgets';
 
@@ -227,7 +226,6 @@ type NavTab =
   | 'sop'
   | 'fleet'
   | 'tasks'
-  | 'chat'
   | 'leave'
   | 'profile'
   | 'user_management';
@@ -542,11 +540,6 @@ export default function App() {
   // 4. ADVANCED TASK CHECKLIST STATE (`tasks` synced with Calendar on Deadline Date)
   const [tasks, setTasks] = useState<WorkTaskItem[]>(INITIAL_WORK_TASKS);
 
-  // Co-Worker Chat Room State (Google Chat Skill)
-  const [chatMessages, setChatMessages] = useState<ChatMessageItem[]>(
-    INITIAL_CHAT_MESSAGES
-  );
-
   // Leave Calendar & Multi-Type Operations Calendar State (Cuti, Event Kantor, Booking Mobil Operasional)
   const [leaveRecords, setLeaveRecords] = useState<LeaveRecordItem[]>(
     INITIAL_LEAVE_RECORDS
@@ -772,47 +765,6 @@ export default function App() {
     }
   };
 
-  // Fetch messages from Supabase `chat_messages` table (id, created_at, sender_email, message, is_announcement)
-  const fetchChatMessagesFromSupabase = async () => {
-    try {
-      const { data, error } = await supabase
-        .from('chat_messages')
-        .select('*')
-        .order('created_at', { ascending: true });
-
-      if (!error && Array.isArray(data)) {
-        const mapped: ChatMessageItem[] = data.map((row: any) => {
-          const senderEmail = (row.sender_email || '').trim().toLowerCase();
-          const matchedStaff = staffList.find(
-            (s) => s.email.toLowerCase() === senderEmail
-          );
-          const timeStr = row.created_at
-            ? new Date(row.created_at).toLocaleTimeString('id-ID', {
-                hour: '2-digit',
-                minute: '2-digit',
-              }) + ' WIB'
-            : '-';
-
-          return {
-            id: String(row.id),
-            staffId: matchedStaff?.staffId || `user_${row.id}`,
-            senderName: matchedStaff?.name || senderEmail.split('@')[0] || 'User',
-            senderRole: matchedStaff ? `${matchedStaff.role} · ${matchedStaff.divisionLabel}` : 'Team Member',
-            branch: matchedStaff?.branch || 'JKT',
-            initials: matchedStaff?.initials || senderEmail.slice(0, 2).toUpperCase(),
-            avatarColor: matchedStaff?.avatarColor || '#00B4D8',
-            channel: 'Futari General Chat',
-            message: row.message || '',
-            timestamp: timeStr,
-            isAnnouncement: Boolean(row.is_announcement),
-          };
-        });
-        setChatMessages(mapped);
-      }
-    } catch {
-      // Preserve current state if offline
-    }
-  };
   // Fetch tasks dynamically from Supabase `tasks` table (plotted on Jobdesk & Calendar pages)
   const fetchTasksFromSupabase = async () => {
     try {
@@ -1066,9 +1018,6 @@ export default function App() {
     if (isAuthenticated || activeTab === 'tasks' || activeTab === 'leave') {
       fetchTasksFromSupabase();
     }
-    if (isAuthenticated || activeTab === 'chat') {
-      fetchChatMessagesFromSupabase();
-    }
   }, [isAuthenticated, activeTab, staffList.length, currentUser.email]);
 
   // Realtime subscription to `attendance` table in Supabase for live cross-device sync (HP <-> Laptop)
@@ -1122,28 +1071,6 @@ export default function App() {
 
     return () => {
       supabase.removeChannel(leaveAndFleetChannel);
-    };
-  }, [staffList]);
-
-  // Realtime subscription to `chat_messages` table in Supabase
-  useEffect(() => {
-    const chatChannel = supabase
-      .channel('portal-chat-messages-realtime')
-      .on(
-        'postgres_changes',
-        {
-          event: '*',
-          schema: 'public',
-          table: 'chat_messages',
-        },
-        () => {
-          fetchChatMessagesFromSupabase();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(chatChannel);
     };
   }, [staffList]);
 
@@ -2828,19 +2755,31 @@ export default function App() {
     setIsOvertimeConfirmPromptDismissed(false);
   }, [activeCurrentUserCheckIn?.id]);
 
-  // Show pop-up confirmation modal when user opens portal at >= 20:00 WIB while still Checked-In and `is_overtime` is false
+  // Show pop-up confirmation modal when user opens portal past overtime threshold
+  // (Weekday >= 20:00 WIB, Weekend Sat/Sun >= 17:00 WIB) while still Checked-In and `is_overtime` is false
+  const isTodayWeekendWib = useMemo(
+    () =>
+      isWeekendJakartaDate(
+        activeCurrentUserCheckIn?.date || toJakartaDateKey(currentTime)
+      ),
+    [activeCurrentUserCheckIn?.date, currentTime]
+  );
+  const activeOvertimeStartHour = isTodayWeekendWib ? 17 : 20;
+  const activeOvertimeStartLabel = isTodayWeekendWib ? '17:00 WIB' : '20:00 WIB';
+
   const shouldShowOvertimeConfirmationModal = useMemo(() => {
     if (!isAuthenticated || !activeCurrentUserCheckIn) return false;
     if (activeCurrentUserCheckIn.status !== 'checked_in') return false;
     if (activeCurrentUserCheckIn.is_overtime === true) return false;
     if (isOvertimeModalOpen || isOvertimeConfirmPromptDismissed) return false;
-    return getJakartaHour(currentTime) >= 20;
+    return getJakartaHour(currentTime) >= activeOvertimeStartHour;
   }, [
     isAuthenticated,
     activeCurrentUserCheckIn,
     isOvertimeModalOpen,
     isOvertimeConfirmPromptDismissed,
     currentTime,
+    activeOvertimeStartHour,
   ]);
 
   const handleConfirmActiveOvertime = async () => {
@@ -2883,7 +2822,7 @@ export default function App() {
       setExportStatusBanner({
         title: `Konfirmasi Lembur Aktif — ${currentUser.name}`,
         message:
-          'Status lembur Anda (is_overtime = true) telah tersimpan di Supabase. Sesi kehadiran Anda tidak akan di-Auto Check-Out pada pukul 20:20 WIB.',
+          'Status lembur Anda (is_overtime = true) telah tersimpan di Supabase. Sesi kerja Anda tetap aktif hingga Anda melakukan Check-Out manual dengan mengisi Deskripsi Pekerjaan Hari Ini.',
       });
     } finally {
       setIsConfirmingOvertime(false);
@@ -3395,11 +3334,17 @@ export default function App() {
         activeCurrentUserCheckIn?.checkInTime ||
         checkInInputTime ||
         exactClockOutTime;
+      const effectiveAttendanceDate =
+        activeCurrentUserCheckIn?.date || exactDate;
       const lateMins = calculateLateMinutes(effectiveCheckIn);
-      const overtimeCalc = calculateOvertime(exactClockOutTime);
+      const overtimeCalc = calculateOvertime(
+        exactClockOutTime,
+        effectiveAttendanceDate
+      );
       const regHours = calculateRegularWorkingHours(
         effectiveCheckIn,
-        exactClockOutTime
+        exactClockOutTime,
+        effectiveAttendanceDate
       );
 
       const userEmail = (currentUser.email || '').trim().toLowerCase();
@@ -4085,54 +4030,6 @@ export default function App() {
     }
   };
 
-  const handleSendChatMessage = async (
-    channel: ChatMessageItem['channel'],
-    messageText: string,
-    isAnnouncement: boolean
-  ) => {
-    const nowTime = new Date().toLocaleTimeString('id-ID', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-    const activeUser = await tryGetActiveSessionUser();
-    const senderEmail = (activeUser?.email || currentUser.email || '').trim().toLowerCase();
-
-    const newMsg: ChatMessageItem = {
-      id: `msg_${Date.now()}`,
-      staffId: currentUser.staffId,
-      senderName: currentUser.name,
-      senderRole: `${currentUser.role} · ${currentUser.divisionLabel}`,
-      branch: currentUser.branch,
-      initials: currentUser.initials,
-      avatarColor: currentUser.avatarColor,
-      channel,
-      message: messageText,
-      timestamp: `${nowTime} WIB`,
-      isAnnouncement,
-    };
-    // Optimistic UI update
-    setChatMessages((prev) => [...prev, newMsg]);
-
-    // Insert into Supabase `chat_messages` table (id, created_at, sender_email, message, is_announcement)
-    try {
-      if (senderEmail) {
-        await supabase.from('chat_messages').insert([
-          {
-            sender_email: senderEmail,
-            message: messageText,
-            is_announcement: isAnnouncement,
-          },
-        ]);
-        await fetchChatMessagesFromSupabase();
-      }
-    } catch {
-      // Keep optimistic message
-    }
-  };
-
-
-
   const isUuidString = (val?: string | null): boolean =>
     Boolean(
       val &&
@@ -4159,14 +4056,18 @@ export default function App() {
       {
         email: currentUser.email,
         hasDoctorNote: payload.hasDoctorNote,
+        workedDate:
+          payload.requestType === 'SWAP_OFF' ? payload.workedDate || null : null,
       }
     );
 
-    const dbRow = {
+    const dbRow: Record<string, any> = {
       user_id: validUuid,
       employee_name: currentUser.name,
       division: currentUser.divisionLabel || String(currentUser.division || ''),
       request_type: payload.requestType,
+      worked_date:
+        payload.requestType === 'SWAP_OFF' ? payload.workedDate || null : null,
       start_date: payload.startDate,
       end_date: payload.endDate || payload.startDate,
       estimated_arrival_time:
@@ -4210,21 +4111,18 @@ export default function App() {
     decision: 'APPROVED' | 'REJECTED',
     reviewNote?: string
   ) => {
-    if (!canApproveLeaveRequests(currentUser)) {
-      throw new Error('Hanya Divisi Finance dan Ibu Hilda (Executive) yang berhak melakukan approval izin.');
+    if (!canApproveLeave(currentUser)) {
+      throw new Error(
+        'Hanya Pak Rio atau Ibu Hilda (Executive) yang berhak melakukan approval pengajuan izin/cuti.'
+      );
     }
-    const tier = getLeaveApproverRole(currentUser);
     const updatePayload: Record<string, any> = {
       status: decision,
       reviewed_by: currentUser.name,
       review_note: reviewNote ?? null,
     };
     if (decision === 'APPROVED') {
-      if (tier === 'FINANCE') {
-        updatePayload.approved_by_finance = currentUser.name;
-      } else if (tier === 'EXEC') {
-        updatePayload.approved_by_exec = currentUser.name;
-      }
+      updatePayload.approved_by_exec = currentUser.name;
     }
 
     const { error } = await supabase
@@ -4250,14 +4148,8 @@ export default function App() {
               approvalStatus: decision,
               reviewedBy: currentUser.name,
               reviewNote: reviewNote ?? lv.reviewNote ?? null,
-              approvedByFinance:
-                decision === 'APPROVED' && tier === 'FINANCE'
-                  ? currentUser.name
-                  : lv.approvedByFinance,
               approvedByExec:
-                decision === 'APPROVED' && tier === 'EXEC'
-                  ? currentUser.name
-                  : lv.approvedByExec,
+                decision === 'APPROVED' ? currentUser.name : lv.approvedByExec,
               badgeLabel:
                 decision === 'APPROVED'
                   ? lv.badgeLabel.replace(/\s*\[Pending\]/i, '')
@@ -4273,7 +4165,7 @@ export default function App() {
         decision === 'APPROVED'
           ? 'Pengajuan Izin Disetujui (APPROVED)'
           : 'Pengajuan Izin Ditolak (REJECTED)',
-      message: `Keputusan oleh ${currentUser.name} berhasil dicatat di Supabase.`,
+      message: `Single-Approval oleh ${currentUser.name} berhasil dicatat dan pengajuan selesai diproses.`,
     });
   };
 
@@ -4282,7 +4174,9 @@ export default function App() {
   ) => {
     const reqType: LeaveRequestTypeCode =
       ('requestType' in newLeave && newLeave.requestType) ||
-      (newLeave.leaveType === 'Izin Sakit'
+      (newLeave.leaveType === 'Tukar Off'
+        ? 'SWAP_OFF'
+        : newLeave.leaveType === 'Izin Sakit'
         ? 'SICK'
         : newLeave.leaveType === 'Izin Khusus'
         ? 'URGENT_LEAVE'
@@ -4293,6 +4187,7 @@ export default function App() {
     try {
       await handleCreateLeaveRequestFromModal({
         requestType: reqType,
+        workedDate: 'workedDate' in newLeave ? newLeave.workedDate || null : null,
         startDate: newLeave.startDate,
         endDate: newLeave.endDate || newLeave.startDate,
         hasDoctorNote:
@@ -5084,8 +4979,12 @@ export default function App() {
   };
 
   const liveOvertimePreview = useMemo(
-    () => calculateOvertime(checkOutInputTime),
-    [checkOutInputTime]
+    () =>
+      calculateOvertime(
+        checkOutInputTime,
+        activeCurrentUserCheckIn?.date || toJakartaDateKey(currentTime)
+      ),
+    [checkOutInputTime, activeCurrentUserCheckIn?.date, currentTime]
   );
   const liveLatePreview = useMemo(
     () => calculateLateMinutes(checkInInputTime),
@@ -5577,23 +5476,7 @@ export default function App() {
             <span>Jobdesk</span>
           </button>
 
-          {/* 7. Chat */}
-          <button
-            type="button"
-            onClick={() => setActiveTab('chat')}
-            className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap ${
-              activeTab === 'chat'
-                ? 'bg-gradient-to-r from-[#0277BD] to-[#00B4D8] text-white shadow-sm'
-                : isDark
-                ? 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-            }`}
-          >
-            <MessageSquare className="w-4 h-4 shrink-0" />
-            <span>Chat</span>
-          </button>
-
-          {/* 8. Calendar */}
+          {/* 7. Calendar */}
           <button
             type="button"
             data-testid="nav-leave-calendar-btn"
@@ -5888,7 +5771,6 @@ export default function App() {
                         { id: 'pettycash' as NavTab, label: 'Petty Cash', icon: Wallet },
                         { id: 'fleet' as NavTab, label: 'Booking Kendaraan', icon: Car },
                         { id: 'tasks' as NavTab, label: 'Jobdesk', icon: CheckSquare },
-                        { id: 'chat' as NavTab, label: 'Chat', icon: MessageSquare },
                         { id: 'leave' as NavTab, label: 'Calendar', icon: CalendarIcon },
                         { id: 'sop' as NavTab, label: 'SOP Perusahaan', icon: FileText },
                         { id: 'profile' as NavTab, label: 'User Profile', icon: UserIcon },
@@ -6849,13 +6731,20 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Leave & Sick Quota Summary Strip on Attendance Tab (Reset otomatis 1 Jan) */}
-              <div className="no-print">
+              {/* Leave & Sick Quota Summary Strip + Exclusive Pak Rio / Ibu Hilda Approval Panel on Attendance Tab */}
+              <div className="no-print space-y-3.5">
                 <LeaveQuotaSummaryWidget
                   employee={targetAttendanceEmployee}
                   leaves={leaveRecords}
                   periodRange={payrollCycle}
                   onOpenRequestModal={openLeaveModalWithType}
+                  isDark={isDark}
+                />
+                <LeaveApprovalPanel
+                  currentUser={currentUser}
+                  staffList={staffList}
+                  leaves={leaveRecords}
+                  onReviewLeaveRequest={handleReviewLeaveRequest}
                   isDark={isDark}
                 />
               </div>
@@ -7327,14 +7216,14 @@ export default function App() {
                       <strong className="font-mono text-[#00B4D8]">
                         {attendanceExportTotals.totalRegularHours} Jam
                       </strong>{' '}
-                      · Total Jam Lembur (≥20:00):{' '}
+                      · Total {OVERTIME_RULE_LABEL}:{' '}
                       <strong className="font-mono text-emerald-400">
                         {attendanceExportTotals.totalOvertimeHours} Jam
                       </strong>
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-[#00B4D8] shrink-0">
-                    Tarif Lembur ≥ 20:00: {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam
+                    Tarif Lembur (&gt;=20:00 / Weekend &gt;=17:00): {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam
                   </span>
                 </div>
 
@@ -7374,7 +7263,7 @@ export default function App() {
                             Jam Out
                           </th>
                           <th className="py-2.5 px-3 font-semibold text-right">
-                            Jam Kerja &amp; Lembur (≥20:00)
+                            Jam Kerja &amp; {OVERTIME_RULE_LABEL}
                           </th>
                           <th className="py-2.5 px-3 font-semibold">
                             Deskripsi Pekerjaan / Keterangan Izin
@@ -7385,14 +7274,16 @@ export default function App() {
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/40">
-                        {privateUserAttendanceLogs.map((log) => {
+                        {privateUserAttendanceLogs.map((rawLog) => {
+                          const log = recalculateAttendanceRecordMetrics(rawLog);
                           const regHrs =
                             typeof log.regularHours === 'number' &&
                             log.regularHours > 0
                               ? log.regularHours
                               : calculateRegularWorkingHours(
                                   log.checkInTime,
-                                  log.checkOutTime
+                                  log.checkOutTime,
+                                  log.date
                                 );
                           const officialStatus = formatOfficialAttendanceStatus(log);
                           const jamInFormatted = formatAttendanceJamInWithLate(log);
@@ -7403,6 +7294,8 @@ export default function App() {
                               ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
                               : officialStatus === 'Sakit'
                               ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                              : officialStatus === 'Tukar Off'
+                              ? 'bg-teal-500/20 text-teal-300 border-teal-500/40'
                               : officialStatus === 'Izin Urgent' ||
                                 officialStatus === 'Izin Telat'
                               ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
@@ -8379,19 +8272,6 @@ export default function App() {
           )}
 
           {/* =================================================================
-              TAB 4: CO-WORKER CHAT ROOM (FUTARI GENERAL CHAT - LOCAL SUPABASE)
-             ================================================================= */}
-          {activeTab === 'chat' && (
-            <CoworkerChatTab
-              currentUser={currentUser}
-              staffList={staffList}
-              messages={chatMessages}
-              onSendMessage={handleSendChatMessage}
-              isDark={isDark}
-            />
-          )}
-
-          {/* =================================================================
               TAB 5: LEAVE CALENDAR SYSTEM (CUTI, EVENT, DYNAMIC CAR BOOKING & TASK DEADLINE SYNC)
              ================================================================= */}
           {activeTab === 'leave' && (
@@ -8516,13 +8396,13 @@ export default function App() {
                 </div>
                 <div>
                   <span className="text-[11px] font-mono font-bold uppercase tracking-wider text-amber-400">
-                    Konfirmasi Jam Lembur · 20:00+ WIB
+                    Konfirmasi Jam Lembur · {activeOvertimeStartLabel}+
                   </span>
                   <h3
                     id="overtime-confirm-prompt-title"
                     className="text-base font-bold font-display mt-0.5"
                   >
-                    Waktu kerja telah melewati pukul 20:00 WIB. Apakah Anda
+                    Waktu kerja telah melewati pukul {activeOvertimeStartLabel}. Apakah Anda
                     sedang lembur?
                   </h3>
                 </div>
@@ -8542,9 +8422,13 @@ export default function App() {
               <strong className="font-mono text-emerald-400">
                 {activeCurrentUserCheckIn?.checkInTime} WIB
               </strong>
-              ). Jika tidak ada konfirmasi lembur hingga pukul{' '}
-              <strong className="font-mono text-amber-400">20:20 WIB</strong>,
-              sistem akan melakukan <em>Auto Check-Out</em> secara otomatis.
+              ). Jam lembur dihitung mulai{' '}
+              <strong className="font-mono text-amber-400">
+                {activeOvertimeStartLabel}
+              </strong>{' '}
+              ({isTodayWeekendWib ? 'Akhir Pekan / Weekend' : 'Hari Kerja Senin–Jumat'}).
+              Silakan konfirmasi jika Anda sedang lembur, atau klik <strong>Check-Out Sekarang</strong>{' '}
+              dan isi Deskripsi Pekerjaan Hari Ini jika pekerjaan Anda sudah selesai.
             </p>
 
             <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-2.5 pt-2">
@@ -8719,8 +8603,12 @@ export default function App() {
               <strong>Deskripsi Pekerjaan Hari Ini</strong> sebelum menyelesaikan
               Clock-Out agar otomatis tampil di Tabel Absensi &amp; Laporan PDF.
               {liveOvertimePreview.isOvertime
-                ? ' Karena waktu Clock-Out ≥ 20:00 WIB, kompensasi lembur dihitung sebesar IDR 7.000/jam mulai pukul 20:00 WIB.'
-                : ' Karena waktu Clock-Out sebelum 20:00 WIB, status jam pulang adalah Reguler/Normal (Lembur IDR 0).'}
+                ? ` Karena waktu Clock-Out >= ${activeOvertimeStartLabel} (${
+                    isTodayWeekendWib ? 'Weekend' : 'Weekday'
+                  }), kompensasi lembur dihitung sebesar IDR 7.000/jam mulai pukul ${activeOvertimeStartLabel}.`
+                : ` Karena waktu Clock-Out sebelum ${activeOvertimeStartLabel} (${
+                    isTodayWeekendWib ? 'Weekend' : 'Weekday'
+                  }), status jam pulang adalah Reguler/Normal (Lembur IDR 0).`}
             </p>
 
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs font-mono tabular-nums">

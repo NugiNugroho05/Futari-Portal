@@ -130,7 +130,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
   // Multi-Type Entry Form State ('Cuti' | 'Event Kantor' | 'Booking Mobil Operasional')
   const [entryCategory, setEntryCategory] = useState<CalendarEntryType>('Cuti');
   const [leaveType, setLeaveType] = useState<
-    'Cuti Tahunan' | 'Izin Sakit' | 'Izin Khusus' | 'Cuti Bersama'
+    'Cuti Tahunan' | 'Izin Sakit' | 'Izin Khusus' | 'Cuti Bersama' | 'Tukar Off'
   >('Cuti Tahunan');
   const [startDate, setStartDate] = useState<string>(() => todayDateStr);
   const [endDate, setEndDate] = useState<string>(() => todayDateStr);
@@ -222,9 +222,18 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
   const selectedDayCell = useMemo(() => {
     const found = calendarCells.find((c) => c.dateStr === selectedDayStr);
     if (found) return found;
-    const dayLeaves = leaves.filter(
-      (lv) => selectedDayStr >= lv.startDate && selectedDayStr <= lv.endDate
-    );
+    const dayLeaves = leaves.filter((lv) => {
+      if (lv.status === 'Rejected' || lv.approvalStatus === 'REJECTED') return false;
+      if (lv.requestType === 'LATE' || lv.leaveType === 'Izin Telat') return false;
+      if (
+        (lv.requestType === 'SWAP_OFF' || lv.leaveType === 'Tukar Off') &&
+        lv.approvalStatus !== 'APPROVED' &&
+        lv.status !== 'Approved'
+      ) {
+        return false;
+      }
+      return selectedDayStr >= lv.startDate && selectedDayStr <= lv.endDate;
+    });
     const dayEvents = events.filter(
       (ev) => selectedDayStr >= ev.startDate && selectedDayStr <= ev.endDate
     );
@@ -261,13 +270,18 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
 
   const visibleCalendarLeavesList = useMemo(
     () =>
-      leaves.filter(
-        (lv) =>
-          lv.status !== 'Rejected' &&
-          lv.approvalStatus !== 'REJECTED' &&
-          lv.requestType !== 'LATE' &&
-          lv.leaveType !== 'Izin Telat'
-      ),
+      leaves.filter((lv) => {
+        if (lv.status === 'Rejected' || lv.approvalStatus === 'REJECTED') return false;
+        if (lv.requestType === 'LATE' || lv.leaveType === 'Izin Telat') return false;
+        if (
+          (lv.requestType === 'SWAP_OFF' || lv.leaveType === 'Tukar Off') &&
+          lv.approvalStatus !== 'APPROVED' &&
+          lv.status !== 'Approved'
+        ) {
+          return false;
+        }
+        return true;
+      }),
     [leaves]
   );
 
@@ -327,15 +341,20 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
       }
 
       const mappedReqType: LeaveRequestTypeCode =
-        leaveType === 'Izin Sakit'
+        leaveType === 'Tukar Off'
+          ? 'SWAP_OFF'
+          : leaveType === 'Izin Sakit'
           ? 'SICK'
           : leaveType === 'Izin Khusus'
           ? 'URGENT_LEAVE'
           : 'ANNUAL_LEAVE';
 
-      // For Urgent Leave (requires proof attachment), guide user to full attachment modal
-      if (mappedReqType === 'URGENT_LEAVE' && onOpenLeaveRequestModal) {
-        onOpenLeaveRequestModal('URGENT_LEAVE');
+      // For Urgent Leave & Tukar Off (requires proof attachment / worked_date), guide user to full attachment modal
+      if (
+        (mappedReqType === 'URGENT_LEAVE' || mappedReqType === 'SWAP_OFF') &&
+        onOpenLeaveRequestModal
+      ) {
+        onOpenLeaveRequestModal(mappedReqType);
         return;
       }
 
@@ -688,14 +707,22 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
 
                     {/* Full Event Badges on Tablet & Desktop (>= 640px) */}
                     <div className="hidden sm:block mt-1 space-y-1 w-full overflow-hidden">
-                      {/* 1. Cuti Karyawan Badges */}
+                      {/* 1. Cuti & Tukar Off Karyawan Badges */}
                       {visibleLeaves.slice(0, 1).map((lv) => (
                         <div
                           key={lv.id}
-                          title={`${lv.badgeLabel} (${lv.reason})`}
-                          className="px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-semibold truncate bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                          title={`${lv.badgeLabel}${
+                            lv.workedDate ? ` · Masuk Event: ${lv.workedDate}` : ''
+                          } (${lv.reason})`}
+                          className={`px-1.5 py-0.5 rounded text-[9px] sm:text-[10px] font-semibold truncate border ${
+                            lv.requestType === 'SWAP_OFF' || lv.leaveType === 'Tukar Off'
+                              ? 'bg-teal-500/20 text-teal-300 border-teal-500/35'
+                              : 'bg-amber-500/20 text-amber-300 border-amber-500/30'
+                          }`}
                         >
-                          🌴 {lv.badgeLabel}
+                          {lv.requestType === 'SWAP_OFF' || lv.leaveType === 'Tukar Off'
+                            ? `🔄 ${lv.badgeLabel}`
+                            : `🌴 ${lv.badgeLabel}`}
                         </div>
                       ))}
 
@@ -794,6 +821,11 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                     {selectedDayCell.leaves.map((lv) => (
                       <div key={lv.id} className="text-xs">
                         <p className="font-semibold">{lv.badgeLabel}</p>
+                        {lv.workedDate && (
+                          <p className="text-[11px] font-mono text-teal-400">
+                            Masuk Event: {lv.workedDate}
+                          </p>
+                        )}
                         <p className={`text-[11px] ${mutedText}`}>{lv.reason}</p>
                       </div>
                     ))}
@@ -996,6 +1028,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                   <option value="Cuti Tahunan">Cuti Tahunan</option>
                   <option value="Izin Sakit">Izin Sakit</option>
                   <option value="Izin Khusus">Izin Khusus</option>
+                  <option value="Tukar Off">Tukar Off (Event)</option>
                   <option value="Cuti Bersama">Cuti Bersama</option>
                 </select>
               </div>
@@ -1296,6 +1329,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                     </span>
                   </div>
                   <p className="font-mono text-[11px] text-[#00B4D8]">
+                    {lv.workedDate ? `Masuk Event: ${lv.workedDate} → ` : ''}
                     {lv.startDate} s/d {lv.endDate} ({lv.branch})
                   </p>
                   <p className={`text-[11px] ${mutedText}`}>{lv.reason}</p>
@@ -1369,6 +1403,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                     selectedDayCell.leaves.map((l) => (
                       <p key={l.id} className="mt-1">
                         {l.badgeLabel}
+                        {l.workedDate ? ` (Masuk Event: ${l.workedDate})` : ''}
                       </p>
                     ))
                   ) : (

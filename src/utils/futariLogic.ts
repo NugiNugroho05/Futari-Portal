@@ -188,9 +188,10 @@ export interface AttendanceRecord {
   mapsUri?: string;
   photoDataUrl?: string; // Foto Timestamp Check-In
   checkOutPhotoUrl?: string; // Foto Timestamp Check-Out
-  leaveAttachmentUrl?: string; // Foto Bukti Izin (Screenshot WA / Surat Dokter)
+  leaveAttachmentUrl?: string; // Foto Bukti Izin (Screenshot WA / Surat Dokter / Bukti Event)
   leaveRequestType?: LeaveRequestTypeCode;
   leaveApprovalStatus?: LeaveRequestApprovalStatus;
+  workedDate?: string | null; // Tanggal masuk event (khusus SWAP_OFF)
   isRejectedLeave?: boolean;
   status: 'checked_in' | 'completed' | 'checked_out';
 }
@@ -322,29 +323,12 @@ export interface SupabaseTaskRow {
 }
 
 
-export interface ChatMessageItem {
-  id: string;
-  staffId: string;
-  senderName: string;
-  senderRole: string;
-  branch: BranchType;
-  initials: string;
-  avatarColor: string;
-  channel:
-    | 'Futari General Chat'
-    | 'Event Operations & Venue'
-    | 'Jawa Creative Hub'
-    | 'Bandung Creative Hub';
-  message: string;
-  timestamp: string;
-  isAnnouncement?: boolean;
-}
-
 export type LeaveRequestTypeCode =
   | 'ANNUAL_LEAVE'
   | 'SICK'
   | 'URGENT_LEAVE'
-  | 'LATE';
+  | 'LATE'
+  | 'SWAP_OFF';
 
 export type LeaveRequestApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
@@ -355,6 +339,7 @@ export interface SupabaseLeaveRequestRow {
   employee_name: string;
   division?: string | null;
   request_type: LeaveRequestTypeCode | string;
+  worked_date?: string | null; // YYYY-MM-DD (Tanggal masuk event pada hari libur/weekend untuk SWAP_OFF)
   start_date: string; // YYYY-MM-DD
   end_date: string; // YYYY-MM-DD
   estimated_arrival_time?: string | null;
@@ -381,8 +366,10 @@ export interface LeaveRecordItem {
     | 'Izin Sakit'
     | 'Izin Khusus'
     | 'Cuti Bersama'
-    | 'Izin Telat';
+    | 'Izin Telat'
+    | 'Tukar Off';
   requestType?: LeaveRequestTypeCode;
+  workedDate?: string | null; // YYYY-MM-DD (Tanggal masuk event pada hari libur/weekend)
   hasDoctorNote?: boolean;
   estimatedArrivalTime?: string | null;
   attachmentUrl?: string | null;
@@ -1619,11 +1606,13 @@ export function buildTeamDashboardExportLogs(
       ? filterAttendanceLogsByDateRange(allLogs, options.startDate, options.endDate)
       : allLogs;
 
-  const matchingActualLogs = dateScopedLogs.filter(
-    (l) =>
-      allowedIds.has(l.staffId) ||
-      (l.email && allowedEmails.has(l.email.trim().toLowerCase()))
-  );
+  const matchingActualLogs = dateScopedLogs
+    .filter(
+      (l) =>
+        allowedIds.has(l.staffId) ||
+        (l.email && allowedEmails.has(l.email.trim().toLowerCase()))
+    )
+    .map((l) => recalculateAttendanceRecordMetrics(l));
 
   const shouldSynthesize = options?.synthesizeMissing !== false;
   if (!shouldSynthesize) {
@@ -1654,8 +1643,12 @@ export function buildTeamDashboardExportLogs(
     const regHours =
       member.workMode === 'OFFLINE'
         ? 0
-        : calculateRegularWorkingHours(checkIn, defaultCheckOut);
+        : calculateRegularWorkingHours(checkIn, defaultCheckOut, referenceDate);
     const lateMins = calculateLateMinutes(checkIn);
+    const overtimeCalc =
+      member.workMode === 'OFFLINE'
+        ? { isOvertime: false, overtimeHours: 0, overtimePay: 0 }
+        : calculateOvertime(defaultCheckOut, referenceDate);
     synthesizedLogs.push({
       id: `team_live_${member.staffId}_${referenceDate}`,
       staffId: member.staffId,
@@ -1669,8 +1662,8 @@ export function buildTeamDashboardExportLogs(
       checkOutTime: member.workMode === 'OFFLINE' ? '-' : defaultCheckOut,
       regularHours: regHours,
       lateMinutes: lateMins,
-      overtimeHours: 0,
-      overtimePay: 0,
+      overtimeHours: overtimeCalc.overtimeHours,
+      overtimePay: overtimeCalc.overtimePay,
       overtimeNote: `Status Kehadiran Tim (${member.workMode}) — Supervisor: ${member.supervisor}`,
       locationWatermark:
         member.branch === 'Bandung' || member.branch === 'Jawa'
@@ -1751,94 +1744,6 @@ export const SEED_ATTENDANCE_LOGS_FIXTURE: AttendanceRecord[] = [
       'Review eksekutif anggaran kuartal IV, persetujuan plafon Petty Cash Telkomsel NextGen & rapat direksi.',
     locationWatermark: FUTARI_HQ_ADDRESS,
     status: 'completed',
-  },
-];
-
-/**
- * Blank-slate initial messages for "Futari General Chat" room (`[]`).
- */
-export const INITIAL_CHAT_MESSAGES: ChatMessageItem[] = [];
-
-export const SEED_CHAT_MESSAGES_FIXTURE: ChatMessageItem[] = [
-  {
-    id: 'msg_1',
-    staffId: 'exec_rio',
-    senderName: 'M Rio Antoni',
-    senderRole: 'Operational · Executive',
-    branch: 'JKT',
-    initials: 'RA',
-    avatarColor: '#0277BD',
-    channel: 'Futari General Chat',
-    message:
-      'Selamat pagi rekan-rekan Futari Jakarta & Bandung! Pengumuman operasional: pastikan seluruh personel yang bertugas WFE di Tech Summit JKT dan Telkomsel NextGen sudah melakukan Photo Check-In dengan Maps Watermark sebelum pukul 10:05 WIB. Jangan lupa saat Clock-Out wajib mengisi Deskripsi Pekerjaan Hari Ini.',
-    timestamp: '09:15 WIB',
-    isAnnouncement: true,
-  },
-  {
-    id: 'msg_2',
-    staffId: 'pic_bobby',
-    senderName: 'Bobby',
-    senderRole: 'Person In Charge (PIC) · PICs/TLs',
-    branch: 'JKT',
-    initials: 'BB',
-    avatarColor: '#0277BD',
-    channel: 'Futari General Chat',
-    message:
-      'Siap Pak Rio! Saya dan Gusman Razak sudah di lokasi JCC Senayan untuk supervisi rigging panggung utama Tech Summit JKT. Loading LED screen sudah 85% selesai.',
-    timestamp: '09:32 WIB',
-  },
-  {
-    id: 'msg_3',
-    staffId: 'pic_nana',
-    senderName: 'Nana',
-    senderRole: 'Person In Charge (PIC) · PICs/TLs',
-    branch: 'JKT',
-    initials: 'NN',
-    avatarColor: '#0077B6',
-    channel: 'Futari General Chat',
-    message:
-      '@Bobby @Tiara Untuk kebutuhan cetak backdrop registrasi dan lanyard VIP sudah dikirim dari tim produksi HQ Cipete Selatan menuju JCC ya. Mohon dikabari kalau kurir sudah tiba di loading dock.',
-    timestamp: '09:44 WIB',
-  },
-  {
-    id: 'msg_4',
-    staffId: 'tl_alfian',
-    senderName: 'Alfian',
-    senderRole: 'Team Leader (TL) · PICs/TLs',
-    branch: 'Bandung',
-    initials: 'AL',
-    avatarColor: '#0096C7',
-    channel: 'Futari General Chat',
-    message:
-      'Update dari Bandung Hub (Jl. Braga): Saya dan Yanti sedang finalisasi daftar usher & talent untuk Bandung Creative Fest akhir pekan ini. Semua dokumen sudah sinkron di Google Drive.',
-    timestamp: '09:50 WIB',
-  },
-  {
-    id: 'msg_5',
-    staffId: 'fin_erlita',
-    senderName: 'Erlita',
-    senderRole: 'Finance · Admins/Finance',
-    branch: 'JKT',
-    initials: 'ER',
-    avatarColor: '#0096C7',
-    channel: 'Futari General Chat',
-    message:
-      'Reminder dari tim Finance: Untuk teman-teman PIC yang ada pengeluaran konsumsi atau perlengkapan panggung, silakan langsung upload struk via tombol "Minta Piti Scan Struk" di tab Petty Cash agar otomatis terekap ke laporan Excel.',
-    timestamp: '10:02 WIB',
-  },
-  {
-    id: 'msg_6',
-    staffId: 'exec_hildasari',
-    senderName: 'Hildasari Umami',
-    senderRole: 'Founder & CEO · Executive',
-    branch: 'JKT',
-    initials: 'HU',
-    avatarColor: '#00B4D8',
-    channel: 'Futari General Chat',
-    message:
-      'Terima kasih Pak Rio dan seluruh tim! Semangat untuk eksekusi minggu ini, jaga kesehatan dan koordinasi antar ruangan tetap solid ya.',
-    timestamp: '10:08 WIB',
-    isAnnouncement: true,
   },
 ];
 
@@ -2089,8 +1994,57 @@ export function parseTimeToMinutes(timeStr: string): number {
   return hours * 60 + minutes;
 }
 
+export const WEEKDAY_OVERTIME_START_HOUR = 20; // 20:00 WIB (Senin–Jumat)
+export const WEEKEND_OVERTIME_START_HOUR = 17; // 17:00 WIB (Sabtu & Minggu)
+export const OVERTIME_RULE_LABEL = 'Jam Lembur (>=20:00 / Weekend >=17:00)';
+
+/**
+ * Determines whether a given attendance date (`YYYY-MM-DD`, ISO string, or `Date`)
+ * falls on Saturday (6) or Sunday (0) in the `Asia/Jakarta` (WIB) timezone.
+ */
+export function isWeekendJakartaDate(
+  dateInput?: string | Date | null
+): boolean {
+  if (!dateInput) return false;
+  if (typeof dateInput === 'string') {
+    const trimmed = dateInput.trim();
+    if (!trimmed) return false;
+    const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+    if (ymdMatch) {
+      const noonJakarta = new Date(
+        `${ymdMatch[1]}-${ymdMatch[2]}-${ymdMatch[3]}T12:00:00+07:00`
+      );
+      if (!Number.isNaN(noonJakarta.getTime())) {
+        const day = noonJakarta.getUTCDay();
+        return day === 0 || day === 6;
+      }
+    }
+    const parsed = new Date(trimmed);
+    if (Number.isNaN(parsed.getTime())) return false;
+    return isWeekendJakartaDate(toJakartaDateKey(parsed));
+  }
+  if (dateInput instanceof Date && !Number.isNaN(dateInput.getTime())) {
+    return isWeekendJakartaDate(toJakartaDateKey(dateInput));
+  }
+  return false;
+}
+
+/**
+ * Returns the overtime threshold in minutes from midnight in WIB:
+ * - Weekday (Mon–Fri): 20:00 WIB (1200 mins)
+ * - Weekend (Sat & Sun): 17:00 WIB (1020 mins)
+ */
+export function getOvertimeStartMinutesForDate(
+  dateInput?: string | Date | null
+): number {
+  return isWeekendJakartaDate(dateInput)
+    ? WEEKEND_OVERTIME_START_HOUR * 60
+    : WEEKDAY_OVERTIME_START_HOUR * 60;
+}
+
 /**
  * Standard start is 10:00 (600 mins). Tolerance is 10:05 (605 mins).
+ * Applies uniformly on BOTH Weekdays (Mon–Fri) AND Weekends (Sat–Sun).
  * If check-in is <= 10:05, late minutes = 0.
  * If check-in is > 10:05, returns minutes late past 10:00 standard start.
  */
@@ -2114,15 +2068,21 @@ export interface OvertimeCalculationResult {
 }
 
 /**
- * Updated Clock-Out & Strict 20:00 Overtime Rule:
- * - When a user clicks "Clock Out" at ANY time (17:00, 19:00, or 21:00+), it ALWAYS triggers
- *   the mandatory "Deskripsi Pekerjaan Hari Ini" modal (`requiresMandatoryDailyDescription: true`, `requiresMandatoryNote: true`).
- * - Overtime pay (IDR 7,000/hr) is strictly calculated ONLY if clocking out at 20:00 or later.
+ * Updated Clock-Out & Overtime Rule (Weekday vs Weekend):
+ * - Clicking "Clock Out" at ANY time ALWAYS triggers the mandatory "Deskripsi Pekerjaan Hari Ini" modal.
+ * - Weekday (Mon–Fri): Overtime pay (IDR 7,000/hr) starts at 20:00 WIB.
+ * - Weekend (Sat & Sun in Asia/Jakarta): Overtime pay (IDR 7,000/hr) starts at 17:00 WIB.
  */
-export function calculateOvertime(checkOutTime: string): OvertimeCalculationResult {
+export function calculateOvertime(
+  checkOutTime: string,
+  attendanceDate?: string | Date | null
+): OvertimeCalculationResult {
   const totalMinutes = parseTimeToMinutes(checkOutTime);
-  const normalStart = 19 * 60; // 19:00 -> 1140
-  const overtimeStart = 20 * 60; // 20:00 -> 1200
+  const isWeekend = isWeekendJakartaDate(attendanceDate);
+  const normalStart = isWeekend ? 16 * 60 : 19 * 60;
+  const overtimeStart = isWeekend
+    ? WEEKEND_OVERTIME_START_HOUR * 60 // 17:00 -> 1020
+    : WEEKDAY_OVERTIME_START_HOUR * 60; // 20:00 -> 1200
 
   if (totalMinutes >= overtimeStart) {
     const rawHours = (totalMinutes - overtimeStart) / 60;
@@ -2434,6 +2394,13 @@ export function buildMonthlyCalendarGrid(
     const dayLeaves = leaves.filter((lv) => {
       if (lv.status === 'Rejected' || lv.approvalStatus === 'REJECTED') return false;
       if (lv.requestType === 'LATE' || lv.leaveType === 'Izin Telat') return false;
+      if (
+        (lv.requestType === 'SWAP_OFF' || lv.leaveType === 'Tukar Off') &&
+        lv.approvalStatus !== 'APPROVED' &&
+        lv.status !== 'Approved'
+      ) {
+        return false;
+      }
       return dateStr >= lv.startDate && dateStr <= lv.endDate;
     });
     const dayEvents = events.filter((ev) => dateStr >= ev.startDate && dateStr <= ev.endDate);
@@ -4404,7 +4371,12 @@ export function mapSupabaseAttendanceRowToRecord(
 
   const checkInHHMM = validCheckIn ? formatJakartaTimeHHMM(validCheckIn) : '-';
   const clockOutHHMM = validClockOut ? formatJakartaTimeHHMM(validClockOut) : '';
-  const overtime = clockOutHHMM ? calculateOvertime(clockOutHHMM) : { overtimeHours: 0, overtimePay: 0 };
+  const recordDateKey = validCheckIn
+    ? toJakartaDateKey(validCheckIn)
+    : toJakartaDateKey(new Date());
+  const overtime = clockOutHHMM
+    ? calculateOvertime(clockOutHHMM, recordDateKey)
+    : { overtimeHours: 0, overtimePay: 0 };
   const notesText = (row.notes || '').trim();
   const taskDescription = (row.task_description || '').trim() || notesText;
   const mode: 'WFO' | 'WFE' = String(row.mode || '').toUpperCase() === 'WFE' ? 'WFE' : 'WFO';
@@ -4425,13 +4397,15 @@ export function mapSupabaseAttendanceRowToRecord(
     role: member?.role || '-',
     branch,
     email,
-    date: validCheckIn ? toJakartaDateKey(validCheckIn) : toJakartaDateKey(new Date()),
+    date: recordDateKey,
     mode,
     initialMode: mode,
     checkInTime: checkInHHMM,
     checkOutTime: clockOutHHMM,
     regularHours:
-      validCheckIn && clockOutHHMM ? calculateRegularWorkingHours(checkInHHMM, clockOutHHMM) : 0,
+      validCheckIn && clockOutHHMM
+        ? calculateRegularWorkingHours(checkInHHMM, clockOutHHMM, recordDateKey)
+        : 0,
     lateMinutes: validCheckIn ? calculateLateMinutes(checkInHHMM) : 0,
     overtimeHours: overtime.overtimeHours,
     overtimePay: overtime.overtimePay,
@@ -4787,13 +4761,14 @@ export function getDayNightLightingConfig(
 // =============================================================================
 
 /**
- * Calculates Regular Working Hours (Jam Kerja Reguler) from `checkInTime` to `checkOutTime`
- * capped strictly at 20:00 WIB (since any hours worked past 20:00 WIB are counted in
- * Total Jam Lembur / Overtime Hours).
+ * Calculates Regular Working Hours (Jam Kerja Reguler) from `checkInTime` to `checkOutTime`,
+ * capped at 20:00 WIB on weekdays (Mon–Fri) and 17:00 WIB on weekends (Sat–Sun)
+ * since hours past that threshold are strictly Overtime.
  */
 export function calculateRegularWorkingHours(
   checkInTime: string,
-  checkOutTime: string
+  checkOutTime: string,
+  attendanceDate?: string | Date | null
 ): number {
   if (!checkInTime || !checkOutTime || checkOutTime === '-') {
     return 0;
@@ -4820,7 +4795,7 @@ export function calculateRegularWorkingHours(
 
   const inTotalMins = inH * 60 + inM;
   const outTotalMins = outH * 60 + outM;
-  const regularCutoffMins = 20 * 60; // 20:00 WIB (hours past 20:00 are strictly Overtime)
+  const regularCutoffMins = getOvertimeStartMinutesForDate(attendanceDate);
 
   const cappedOutMins = Math.min(outTotalMins, regularCutoffMins);
   if (cappedOutMins <= inTotalMins) {
@@ -4831,11 +4806,43 @@ export function calculateRegularWorkingHours(
   return Math.round(rawHours * 10) / 10;
 }
 
+/**
+ * Dynamically recalculates `regularHours`, `overtimeHours`, and `overtimePay`
+ * for an `AttendanceRecord` based on its `date`, `checkInTime`, and `checkOutTime`
+ * using the active Weekday (>=20:00) / Weekend (>=17:00) rules.
+ */
+export function recalculateAttendanceRecordMetrics(
+  log: AttendanceRecord
+): AttendanceRecord {
+  const hasRealIn = /^\d{2}:\d{2}$/.test((log.checkInTime || '').trim());
+  const hasRealOut = /^\d{2}:\d{2}$/.test((log.checkOutTime || '').trim());
+  if (!hasRealOut) {
+    return log;
+  }
+  const ot = calculateOvertime(log.checkOutTime, log.date);
+  const reg = hasRealIn
+    ? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date)
+    : Number(log.regularHours) || 0;
+  if (
+    log.regularHours === reg &&
+    log.overtimeHours === ot.overtimeHours &&
+    log.overtimePay === ot.overtimePay
+  ) {
+    return log;
+  }
+  return {
+    ...log,
+    regularHours: reg,
+    overtimeHours: ot.overtimeHours,
+    overtimePay: ot.overtimePay,
+  };
+}
+
 export interface UserAttendanceExportTotals {
   totalDays: number;
   totalRegularHours: number;        // 1. Total Jam Kerja (Regular Working Hours)
   totalRegularWorkingHours: number; // Alias for Total Jam Kerja
-  totalOvertimeHours: number;       // 2. Total Jam Lembur (Overtime Hours >= 20:00)
+  totalOvertimeHours: number;       // 2. Total Jam Lembur (>=20:00 / Weekend >=17:00)
   totalOvertimePay: number;
   totalLateMinutes: number;
   totalHybridDays: number;
@@ -4844,7 +4851,7 @@ export interface UserAttendanceExportTotals {
 /**
  * Explicitly calculates the two separate totals required by Finance (Mba Erlita) for PDF & Excel exports:
  * 1. Total Jam Kerja (Regular Working Hours)
- * 2. Total Jam Lembur (Overtime Hours - strictly calculated for hours worked past 20:00)
+ * 2. Total Jam Lembur (Overtime Hours: >= 20:00 Weekday / >= 17:00 Weekend)
  */
 export function calculateAttendanceExportTotals(
   logs: AttendanceRecord[]
@@ -4855,11 +4862,14 @@ export function calculateAttendanceExportTotals(
   let lateSum = 0;
   let hybridSum = 0;
 
-  for (const log of logs) {
-    const reg =
-      typeof log.regularHours === 'number' && log.regularHours > 0
-        ? log.regularHours
-        : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
+  for (const rawLog of logs) {
+    const log = recalculateAttendanceRecordMetrics(rawLog);
+    const hasRealOut = /^\d{2}:\d{2}$/.test((log.checkOutTime || '').trim());
+    const reg = hasRealOut
+      ? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date)
+      : typeof log.regularHours === 'number' && log.regularHours > 0
+      ? log.regularHours
+      : 0;
     regSum += reg;
     otSum += Number(log.overtimeHours) || 0;
     otPaySum += Number(log.overtimePay) || 0;
@@ -4874,7 +4884,7 @@ export function calculateAttendanceExportTotals(
     totalDays: logs.length,
     totalRegularHours: roundedReg,
     totalRegularWorkingHours: roundedReg,
-    totalOvertimeHours: Math.round(otSum * 10) / 10,
+    totalOvertimeHours: Math.round(otSum * 100) / 100,
     totalOvertimePay: Math.round(otPaySum),
     totalLateMinutes: Math.round(lateSum),
     totalHybridDays: hybridSum,
@@ -6005,6 +6015,9 @@ export function formatOfficialAttendanceStatus(log: AttendanceRecord): string {
   const modeStr = String(log.mode || '').trim();
   const lower = modeStr.toLowerCase();
   if (lower === 'alpa') return 'Alpa';
+  if (log.leaveRequestType === 'SWAP_OFF' && !log.isRejectedLeave) {
+    return 'Tukar Off';
+  }
   if (log.leaveRequestType === 'LATE' && !log.isRejectedLeave) {
     return 'Izin Telat';
   }
@@ -6017,6 +6030,7 @@ export function formatOfficialAttendanceStatus(log: AttendanceRecord): string {
   if (log.leaveRequestType === 'ANNUAL_LEAVE' && !log.isRejectedLeave) {
     return 'OFF / CUTI';
   }
+  if (lower.includes('tukar off')) return 'Tukar Off';
   if (lower.includes('izin telat')) return 'Izin Telat';
   if (lower.includes('izin urgent') || lower.includes('izin khusus')) {
     return 'Izin Urgent';
@@ -6068,6 +6082,7 @@ export function syncAttendanceLogsWithLeave(
     id: string;
     startDate: string;
     endDate: string;
+    workedDate?: string | null;
     leaveType?: string;
     requestType?: LeaveRequestTypeCode;
     hasDoctorNote?: boolean;
@@ -6102,7 +6117,9 @@ export function syncAttendanceLogsWithLeave(
       if (matches) {
         const resolvedReqType: LeaveRequestTypeCode =
           lv.requestType ||
-          (lv.leaveType === 'Izin Sakit'
+          (lv.leaveType === 'Tukar Off'
+            ? 'SWAP_OFF'
+            : lv.leaveType === 'Izin Sakit'
             ? 'SICK'
             : lv.leaveType === 'Izin Khusus'
             ? 'URGENT_LEAVE'
@@ -6113,6 +6130,7 @@ export function syncAttendanceLogsWithLeave(
           id: lv.id,
           startDate: lv.startDate,
           endDate: lv.endDate || lv.startDate,
+          workedDate: lv.workedDate || null,
           leaveType: lv.leaveType,
           requestType: resolvedReqType,
           hasDoctorNote: lv.hasDoctorNote,
@@ -6160,7 +6178,11 @@ export function syncAttendanceLogsWithLeave(
     }
   }
 
-  if (userLeaves.length === 0) return logs;
+  const recalculatedBaseLogs = logs.map((l) =>
+    recalculateAttendanceRecordMetrics(l)
+  );
+
+  if (userLeaves.length === 0) return recalculatedBaseLogs;
 
   // Sort so APPROVED / PENDING leaves are processed AFTER REJECTED leaves (so if a user re-submitted & got approved on the same date, the valid request wins)
   const orderedLeaves = [...userLeaves].sort((a, b) => {
@@ -6169,7 +6191,7 @@ export function syncAttendanceLogsWithLeave(
     return score(a.approvalStatus) - score(b.approvalStatus);
   });
 
-  const updatedLogs = [...logs];
+  const updatedLogs = [...recalculatedBaseLogs];
 
   for (const leave of orderedLeaves) {
     const start = new Date(`${leave.startDate}T00:00:00Z`);
@@ -6293,11 +6315,18 @@ export function syncAttendanceLogsWithLeave(
       // CASE 2: IZIN DATANG TELAT (`LATE` — PENDING or APPROVED)
       // - Preserves actual Check-In timestamp, sets `lateMinutes = 0`, Status = `'Izin Telat'`
       // -----------------------------------------------------------------------
+      const approverInfoTag =
+        approvalLabel === 'PENDING'
+          ? ' (Menunggu Approval Pak Rio / Ibu Hilda)'
+          : ` (Approval Pak Rio / Ibu Hilda${
+              leave.reviewedBy ? `: ${leave.reviewedBy}` : ''
+            })`;
+
       if (leave.requestType === 'LATE' || leave.leaveType === 'Izin Telat') {
         const etaSuffix = leave.estimatedArrivalTime
           ? ` (Est. Tiba ${leave.estimatedArrivalTime} WIB)`
           : '';
-        const lateDesc = `Izin Telat [${approvalLabel}]${etaSuffix} — Alasan: ${
+        const lateDesc = `Izin Telat [${approvalLabel}]${approverInfoTag}${etaSuffix} — Alasan: ${
           cleanReasonText || 'Izin datang terlambat'
         }`;
 
@@ -6357,13 +6386,15 @@ export function syncAttendanceLogsWithLeave(
       }
 
       // -----------------------------------------------------------------------
-      // CASE 3: FULL-DAY LEAVE (`ANNUAL_LEAVE` -> `OFF / CUTI`, `SICK` -> `Sakit`, `URGENT_LEAVE` -> `Izin Urgent`)
+      // CASE 3: FULL-DAY LEAVE (`ANNUAL_LEAVE` -> `OFF / CUTI`, `SICK` -> `Sakit`, `URGENT_LEAVE` -> `Izin Urgent`, `SWAP_OFF` -> `Tukar Off`)
       // -----------------------------------------------------------------------
       const conciseStatus =
         leave.requestType === 'ANNUAL_LEAVE'
           ? 'OFF / CUTI'
           : leave.requestType === 'SICK'
           ? 'Sakit'
+          : leave.requestType === 'SWAP_OFF'
+          ? 'Tukar Off'
           : 'Izin Urgent';
 
       const detailTypeLabel =
@@ -6373,10 +6404,19 @@ export function syncAttendanceLogsWithLeave(
           ? leave.hasDoctorNote
             ? 'Izin Sakit (Surat Dokter)'
             : 'Izin Sakit (Tanpa Surat Dokter)'
+          : leave.requestType === 'SWAP_OFF'
+          ? 'Tukar Off (Event)'
           : 'Izin Urgent / Khusus';
 
-      const leaveDesc = `${detailTypeLabel} [${approvalLabel}]${
-        cleanReasonText ? ` — Alasan: ${cleanReasonText}` : ''
+      const swapWorkedSuffix =
+        leave.requestType === 'SWAP_OFF' && leave.workedDate
+          ? ` — Pengganti Masuk Event: ${leave.workedDate}`
+          : '';
+
+      const leaveDesc = `${detailTypeLabel} [${approvalLabel}]${approverInfoTag}${swapWorkedSuffix}${
+        cleanReasonText
+          ? ` — ${leave.requestType === 'SWAP_OFF' ? 'Event/Alasan' : 'Alasan'}: ${cleanReasonText}`
+          : ''
       }`;
 
       if (existingIdx >= 0) {
@@ -6388,6 +6428,7 @@ export function syncAttendanceLogsWithLeave(
             leave.attachmentUrl || updatedLogs[existingIdx].leaveAttachmentUrl,
           leaveRequestType: leave.requestType,
           leaveApprovalStatus: leave.approvalStatus,
+          workedDate: leave.workedDate || updatedLogs[existingIdx].workedDate || null,
           isRejectedLeave: false,
           task_description: leaveDesc,
           overtimeNote: leaveDesc,
@@ -6411,6 +6452,7 @@ export function syncAttendanceLogsWithLeave(
           leaveAttachmentUrl: leave.attachmentUrl || undefined,
           leaveRequestType: leave.requestType,
           leaveApprovalStatus: leave.approvalStatus,
+          workedDate: leave.workedDate || null,
           isRejectedLeave: false,
           overtimeNote: leaveDesc,
           task_description: leaveDesc,
@@ -6594,7 +6636,7 @@ export function encodeLeaveReasonWithSickMode(
 
 export function encodeLeaveAttachmentUrlWithMeta(
   publicUrl: string | null | undefined,
-  meta: { email?: string; hasDoctorNote?: boolean }
+  meta: { email?: string; hasDoctorNote?: boolean; workedDate?: string | null }
 ): string | null {
   if (!publicUrl) return null;
   const cleanBase = publicUrl.split('#')[0];
@@ -6602,6 +6644,9 @@ export function encodeLeaveAttachmentUrlWithMeta(
   if (meta.email) params.set('email', meta.email.trim().toLowerCase());
   if (meta.hasDoctorNote !== undefined) {
     params.set('doctor_note', meta.hasDoctorNote ? '1' : '0');
+  }
+  if (meta.workedDate) {
+    params.set('worked_date', meta.workedDate.trim());
   }
   const qs = params.toString();
   return qs ? `${cleanBase}#${qs}` : cleanBase;
@@ -6611,6 +6656,7 @@ export function decodeLeaveAttachmentUrlMeta(rawUrl?: string | null): {
   cleanUrl: string | null;
   email?: string;
   hasDoctorNote?: boolean;
+  workedDate?: string;
 } {
   if (!rawUrl || !rawUrl.trim()) return { cleanUrl: null };
   const [cleanBase, hashPart] = rawUrl.split('#');
@@ -6621,7 +6667,8 @@ export function decodeLeaveAttachmentUrlMeta(rawUrl?: string | null): {
     const docRaw = params.get('doctor_note');
     const hasDoctorNote =
       docRaw === '1' ? true : docRaw === '0' ? false : undefined;
-    return { cleanUrl: cleanBase, email, hasDoctorNote };
+    const workedDate = params.get('worked_date') || undefined;
+    return { cleanUrl: cleanBase, email, hasDoctorNote, workedDate };
   } catch {
     return { cleanUrl: cleanBase };
   }
@@ -6661,6 +6708,14 @@ export function normalizeLeaveRequestType(
   if (upper === 'LATE' || upper === 'IZIN TELAT') {
     return 'LATE';
   }
+  if (
+    upper === 'SWAP_OFF' ||
+    upper === 'TUKAR OFF' ||
+    upper === 'TUKAR_OFF' ||
+    upper === 'TUKAR OFF (EVENT)'
+  ) {
+    return 'SWAP_OFF';
+  }
   return 'ANNUAL_LEAVE';
 }
 
@@ -6680,6 +6735,7 @@ export function formatLeaveRequestTypeLabel(
   if (type === 'ANNUAL_LEAVE') return 'Cuti Tahunan';
   if (type === 'SICK') return 'Izin Sakit';
   if (type === 'URGENT_LEAVE') return 'Izin Khusus';
+  if (type === 'SWAP_OFF') return 'Tukar Off';
   return 'Izin Telat';
 }
 
@@ -6692,6 +6748,7 @@ export function formatLeaveBadgeTitle(
     return hasDoctorNote ? 'Sakit (Surat Dokter)' : 'Izin Sakit';
   }
   if (type === 'URGENT_LEAVE') return 'Izin Urgent';
+  if (type === 'SWAP_OFF') return 'Tukar Off';
   return 'Izin Telat';
 }
 
@@ -6737,6 +6794,11 @@ export function mapSupabaseLeaveRequestToRecord(
   const firstName = staffDisplayName.split(' ')[0];
   const shortTypeTitle = formatLeaveBadgeTitle(requestType, hasDoctorNote);
   const statusSuffix = approvalStatus === 'PENDING' ? ' [Pending]' : '';
+  const resolvedWorkedDate = row.worked_date || decodedAtt.workedDate || null;
+  const computedBadgeLabel =
+    requestType === 'SWAP_OFF'
+      ? `[Tukar Off] ${staffDisplayName}${statusSuffix}`
+      : `${firstName} - ${shortTypeTitle}${statusSuffix}`;
 
   return {
     id: String(row.id),
@@ -6751,6 +6813,7 @@ export function mapSupabaseLeaveRequestToRecord(
     branch: matchedStaff?.branch || 'JKT',
     leaveType: formatLeaveRequestTypeLabel(requestType, hasDoctorNote),
     requestType,
+    workedDate: resolvedWorkedDate,
     hasDoctorNote,
     estimatedArrivalTime: row.estimated_arrival_time || null,
     attachmentUrl: decodedAtt.cleanUrl,
@@ -6769,7 +6832,7 @@ export function mapSupabaseLeaveRequestToRecord(
     reviewedBy: row.reviewed_by || null,
     reviewNote: row.review_note || null,
     createdAt: row.created_at || null,
-    badgeLabel: `${firstName} - ${shortTypeTitle}${statusSuffix}`,
+    badgeLabel: computedBadgeLabel,
   };
 }
 
@@ -6802,6 +6865,7 @@ export interface EmployeeLeaveQuotaSummary {
   sickWithLetterDays: number;
   urgentLeaveDays: number;
   lateExcuseCount: number;
+  swapOffDays: number;
 }
 
 export function doesLeaveBelongToEmployee(
@@ -6840,6 +6904,7 @@ export function calculateEmployeeLeaveQuota(
   let sickWithLetterDays = 0;
   let urgentLeaveDays = 0;
   let lateExcuseCount = 0;
+  let swapOffDays = 0;
 
   for (const lv of leaves) {
     if (!doesLeaveBelongToEmployee(lv, employee)) continue;
@@ -6859,7 +6924,9 @@ export function calculateEmployeeLeaveQuota(
 
     const reqType: LeaveRequestTypeCode =
       lv.requestType ||
-      (lv.leaveType === 'Izin Sakit'
+      (lv.leaveType === 'Tukar Off'
+        ? 'SWAP_OFF'
+        : lv.leaveType === 'Izin Sakit'
         ? 'SICK'
         : lv.leaveType === 'Izin Khusus'
         ? 'URGENT_LEAVE'
@@ -6889,6 +6956,9 @@ export function calculateEmployeeLeaveQuota(
       urgentLeaveDays += days;
     } else if (reqType === 'LATE') {
       lateExcuseCount += 1;
+    } else if (reqType === 'SWAP_OFF') {
+      // Tukar Off NEVER deducts from ANNUAL_LEAVE (12 days/year)
+      swapOffDays += days;
     }
   }
 
@@ -6910,6 +6980,7 @@ export function calculateEmployeeLeaveQuota(
     sickWithLetterDays,
     urgentLeaveDays,
     lateExcuseCount,
+    swapOffDays,
   };
 }
 
@@ -6918,10 +6989,11 @@ export interface PayrollPeriodLeaveUsage {
   endDate: string;
   urgentDays: number;
   lateCount: number;
+  swapOffDays: number;
 }
 
 /**
- * Calculates an employee's `URGENT_LEAVE` days and `LATE` request count
+ * Calculates an employee's `URGENT_LEAVE` days, `LATE` request count, and `SWAP_OFF` days
  * strictly within the given payroll cycle `[startDate, endDate]` (defaulting to the active payroll cycle),
  * counting only `PENDING` and `APPROVED` requests (`REJECTED` requests are excluded).
  */
@@ -6939,6 +7011,7 @@ export function calculateLeaveUsageForPayrollPeriod(
 
   let urgentDays = 0;
   let lateCount = 0;
+  let swapOffDays = 0;
 
   for (const lv of leaves) {
     if (!doesLeaveBelongToEmployee(lv, employee)) continue;
@@ -6954,7 +7027,9 @@ export function calculateLeaveUsageForPayrollPeriod(
 
     const reqType: LeaveRequestTypeCode =
       lv.requestType ||
-      (lv.leaveType === 'Izin Sakit'
+      (lv.leaveType === 'Tukar Off'
+        ? 'SWAP_OFF'
+        : lv.leaveType === 'Izin Sakit'
         ? 'SICK'
         : lv.leaveType === 'Izin Khusus'
         ? 'URGENT_LEAVE'
@@ -6978,6 +7053,12 @@ export function calculateLeaveUsageForPayrollPeriod(
       if (lvStart >= pStart && lvStart <= pEnd) {
         lateCount += 1;
       }
+    } else if (reqType === 'SWAP_OFF') {
+      const overlapStart = lvStart > pStart ? lvStart : pStart;
+      const overlapEnd = lvEnd < pEnd ? lvEnd : pEnd;
+      if (overlapStart <= overlapEnd) {
+        swapOffDays += countInclusiveLeaveDays(overlapStart, overlapEnd);
+      }
     }
   }
 
@@ -6986,6 +7067,7 @@ export function calculateLeaveUsageForPayrollPeriod(
     endDate: pEnd,
     urgentDays,
     lateCount,
+    swapOffDays,
   };
 }
 
@@ -6993,6 +7075,7 @@ export function validateLeaveRequestSubmission(params: {
   employee: Pick<StaffMemberRecord, 'staffId' | 'name' | 'email'>;
   existingLeaves: LeaveRecordItem[];
   requestType: LeaveRequestTypeCode;
+  workedDate?: string | null;
   startDate: string;
   endDate: string;
   reason: string;
@@ -7005,6 +7088,18 @@ export function validateLeaveRequestSubmission(params: {
     params.requestType === 'LATE'
       ? startClean
       : (params.endDate || params.startDate || '').trim();
+
+  if (params.requestType === 'SWAP_OFF') {
+    const workedClean = (params.workedDate || '').trim();
+    if (!workedClean) {
+      return {
+        valid: false,
+        error:
+          'Tanggal Masuk Event (hari libur/weekend saat bertugas) wajib diisi untuk pengajuan Tukar Off.',
+        requestedDays: 0,
+      };
+    }
+  }
 
   if (!startClean || !endClean) {
     return { valid: false, error: 'Tanggal mulai dan selesai wajib diisi.', requestedDays: 0 };
@@ -7071,6 +7166,18 @@ export function validateLeaveRequestSubmission(params: {
     return { valid: true, requestedDays };
   }
 
+  if (params.requestType === 'SWAP_OFF') {
+    if (!params.hasAttachment) {
+      return {
+        valid: false,
+        error:
+          'Wajib mengunggah bukti / jadwal event untuk pengajuan Tukar Off (Event).',
+        requestedDays,
+      };
+    }
+    return { valid: true, requestedDays };
+  }
+
   if (params.requestType === 'LATE') {
     if (!params.estimatedArrivalTime || !params.estimatedArrivalTime.trim()) {
       return {
@@ -7092,46 +7199,78 @@ export function validateLeaveRequestSubmission(params: {
   return { valid: true, requestedDays };
 }
 
+const EXCLUSIVE_RIO_LEAVE_APPROVER_EMAILS = new Set([
+  'rio.futari@gmail.com',
+  'rio@futari.id',
+  'rio.antoni@futari.id',
+]);
+
+const EXCLUSIVE_RIO_LEAVE_APPROVER_NAMES = new Set([
+  'rio',
+  'm rio antoni',
+  'm. rio antoni',
+  'rio antoni',
+  'pak rio',
+]);
+
+const EXCLUSIVE_HILDA_LEAVE_APPROVER_EMAILS = new Set([
+  'hilda.futari@gmail.com',
+  'hildasari@futari.id',
+  'hilda@futari.id',
+]);
+
+const EXCLUSIVE_HILDA_LEAVE_APPROVER_NAMES = new Set([
+  'hilda',
+  'ibu hilda',
+  'bu hilda',
+  'hildasari',
+  'hildasari umami',
+]);
+
 /**
- * Leave Approval RBAC: Strictly restricted to Finance Division (e.g. Ita / Erlita, Novita)
- * and Executive Ibu Hilda (`hilda.futari@gmail.com` / `Founder & CEO` / `Executive`).
+ * STRICT EXCLUSIVE LEAVE APPROVER RBAC (`getLeaveApproverRole` / `canApproveLeave`):
+ * Restricted EXCLUSIVELY to Pak Rio (`M Rio Antoni`) OR Ibu Hilda (`Hildasari Umami` / Executive).
+ * Finance Division (Erlita, Novita, etc.) and all other accounts are strictly excluded (`null` / `false`).
+ * Single-Approval: Processing by EITHER Pak Rio OR Ibu Hilda immediately finalizes `APPROVED` / `REJECTED`.
  */
 export function getLeaveApproverRole(
   user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
-): 'FINANCE' | 'EXEC' | null {
+): 'RIO' | 'HILDA' | null {
   if (!user) return null;
   const email = (user.email || '').trim().toLowerCase();
-  const name = (user.name || '').trim().toLowerCase();
-  const role = (user.role || '').trim().toLowerCase();
-  const div = String(user.division || '').trim().toLowerCase();
-  const divLabel = (user.divisionLabel || '').trim().toLowerCase();
+  const nameNorm = (user.name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
 
-  const isFinance =
-    role === 'finance' ||
-    div === 'finance' ||
-    div === 'admin_finance' ||
-    divLabel.includes('finance') ||
-    email === 'erlita.futari@gmail.com' ||
-    email === 'novita.futari@gmail.com';
-  if (isFinance) return 'FINANCE';
+  if (
+    (email && EXCLUSIVE_RIO_LEAVE_APPROVER_EMAILS.has(email)) ||
+    EXCLUSIVE_RIO_LEAVE_APPROVER_NAMES.has(nameNorm)
+  ) {
+    return 'RIO';
+  }
 
-  const isHildaExec =
-    email === 'hilda.futari@gmail.com' ||
-    email === 'hildasari@futari.id' ||
-    name === 'hilda' ||
-    name.includes('hildasari') ||
-    role === 'executive' ||
-    role === 'founder & ceo' ||
-    role.includes('ceo');
-  if (isHildaExec) return 'EXEC';
+  if (
+    (email && EXCLUSIVE_HILDA_LEAVE_APPROVER_EMAILS.has(email)) ||
+    EXCLUSIVE_HILDA_LEAVE_APPROVER_NAMES.has(nameNorm) ||
+    nameNorm.includes('hildasari')
+  ) {
+    return 'HILDA';
+  }
 
   return null;
+}
+
+export function canApproveLeave(
+  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
+): boolean {
+  return getLeaveApproverRole(user) !== null;
 }
 
 export function canApproveLeaveRequests(
   user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
 ): boolean {
-  return getLeaveApproverRole(user) !== null;
+  return canApproveLeave(user);
 }
 
 /**
@@ -7145,16 +7284,32 @@ export function applyLeaveProtectionToAttendanceLogs(
   leaves: LeaveRecordItem[]
 ): AttendanceRecord[] {
   if (!logs || logs.length === 0) return logs;
+
+  // First recalculate weekday (>=20:00) / weekend (>=17:00) overtime & uniform 10:00/10:05 late rules dynamically
+  const recalculatedLogs = logs.map((raw) => {
+    const updated = recalculateAttendanceRecordMetrics(raw);
+    const hasRealCheckIn = /^\d{2}:\d{2}$/.test((updated.checkInTime || '').trim());
+    const isAlreadyProtectedLeave =
+      !updated.isRejectedLeave &&
+      (updated.leaveRequestType === 'LATE' ||
+        updated.leaveRequestType === 'ANNUAL_LEAVE' ||
+        updated.leaveRequestType === 'SICK' ||
+        updated.leaveRequestType === 'URGENT_LEAVE' ||
+        updated.leaveRequestType === 'SWAP_OFF');
+    if (hasRealCheckIn && !isAlreadyProtectedLeave) {
+      const uniformLate = calculateLateMinutes(updated.checkInTime);
+      if (updated.lateMinutes !== uniformLate) {
+        return { ...updated, lateMinutes: uniformLate };
+      }
+    }
+    return updated;
+  });
+
   if (!leaves || leaves.length === 0) {
-    // Still ensure actual checkInTime late minutes are accurate on raw logs
-    return logs.map((l) =>
-      /^\d{2}:\d{2}$/.test(l.checkInTime || '') && typeof l.lateMinutes !== 'number'
-        ? { ...l, lateMinutes: calculateLateMinutes(l.checkInTime) }
-        : l
-    );
+    return recalculatedLogs;
   }
 
-  return logs.map((log) => {
+  return recalculatedLogs.map((log) => {
     const logStaffId = (log.staffId || '').trim().toLowerCase();
     const logEmail = (log.email || '').trim().toLowerCase();
     const logName = (log.staffName || '').trim().toLowerCase();
@@ -7190,7 +7345,9 @@ export function applyLeaveProtectionToAttendanceLogs(
     if (activeLeave) {
       const reqType: LeaveRequestTypeCode =
         activeLeave.requestType ||
-        (activeLeave.leaveType === 'Izin Sakit'
+        (activeLeave.leaveType === 'Tukar Off'
+          ? 'SWAP_OFF'
+          : activeLeave.leaveType === 'Izin Sakit'
           ? 'SICK'
           : activeLeave.leaveType === 'Izin Khusus'
           ? 'URGENT_LEAVE'
@@ -7219,7 +7376,19 @@ export function applyLeaveProtectionToAttendanceLogs(
           ? 'OFF / CUTI'
           : reqType === 'SICK'
           ? 'Sakit'
+          : reqType === 'SWAP_OFF'
+          ? 'Tukar Off'
           : 'Izin Urgent';
+      const swapWorkedInfo =
+        reqType === 'SWAP_OFF' && activeLeave.workedDate
+          ? ` — Pengganti Masuk Event: ${activeLeave.workedDate}`
+          : '';
+      const swapDesc =
+        reqType === 'SWAP_OFF'
+          ? `Tukar Off (Event) [${approvalSt}]${swapWorkedInfo}${
+              activeLeave.reason ? ` — Event/Alasan: ${activeLeave.reason}` : ''
+            }`
+          : undefined;
       return {
         ...log,
         mode: conciseStatus as any,
@@ -7228,7 +7397,11 @@ export function applyLeaveProtectionToAttendanceLogs(
           activeLeave.attachmentUrl || log.leaveAttachmentUrl,
         leaveRequestType: reqType,
         leaveApprovalStatus: approvalSt,
+        workedDate: activeLeave.workedDate || log.workedDate || null,
         isRejectedLeave: false,
+        ...(swapDesc
+          ? { task_description: swapDesc, overtimeNote: swapDesc }
+          : {}),
       };
     }
 
