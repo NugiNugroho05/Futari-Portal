@@ -122,6 +122,23 @@ import {
   getDiningSeatSpecBySlot,
   getSmokingSlotSpec,
   rankBreakSlots,
+  CalendarEventItem,
+  LEGAL_COMPANY_ENTITY_NAME,
+  formatOfficialAttendanceStatus,
+  formatAttendanceJamInWithLate,
+  encodeAttendancePhotoUrlPair,
+  decodeAttendancePhotoUrlPair,
+  calculateEmployeeLeaveQuota,
+  calculateLeaveUsageForPayrollPeriod,
+  validateLeaveRequestSubmission,
+  mapSupabaseLeaveRequestToRecord,
+  encodeLeaveReasonWithSickMode,
+  encodeLeaveAttachmentUrlWithMeta,
+  applyLeaveProtectionToAttendanceLogs,
+  canApproveLeaveRequests,
+  isVehicleApprover,
+  findVehicleBookingConflict,
+  buildVehicleBookingWhatsAppUrl,
 } from './futariLogic';
 
 test('Database updates: Dina Pratiwi is completely removed, Andri and Tohir (Talent Leaders, JKT) are added', () => {
@@ -2073,4 +2090,519 @@ test('Historical Payroll Cycles (12 months), Date Range Filtering, and Accurate 
     { startDate: cycles[2].startDate, endDate: cycles[2].endDate }
   );
   assert.equal(syncedClamped.length, 1, 'December leave must not leak into Sep-Oct payroll cycle');
+});
+
+test('MODUL 1 — Annual Leave (12d), Sick Leave (3d vs Doctor Letter Unlimited), Urgent & Late Protection + Finance/Hilda Approval RBAC', () => {
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+  const erlita = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'fin_erlita')!;
+  const hildasari = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_hildasari')!;
+  const rio = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_rio')!;
+  const nugi = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_nugi')!;
+
+  // 1. Leave Approval RBAC: Finance & Ibu Hilda ONLY
+  assert.equal(canApproveLeaveRequests(erlita), true);
+  assert.equal(canApproveLeaveRequests(hildasari), true);
+  assert.equal(canApproveLeaveRequests(ferdy), false);
+  assert.equal(canApproveLeaveRequests(rio), false);
+  assert.equal(canApproveLeaveRequests(nugi), false);
+
+  // 2. Annual Reset (1 Jan) + Non-Deducting Sick / Urgent / Late rules
+  const rows = [
+    // Previous year (2025): MUST NOT deduct 2026 quota
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 1,
+        employee_name: ferdy.name,
+        request_type: 'ANNUAL_LEAVE',
+        start_date: '2025-12-20',
+        end_date: '2025-12-24',
+        reason: 'Cuti akhir tahun 2025',
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Annual Leave APPROVED: 4 days
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 2,
+        employee_name: ferdy.name,
+        request_type: 'ANNUAL_LEAVE',
+        start_date: '2026-03-10',
+        end_date: '2026-03-13',
+        reason: 'Liburan keluarga',
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Annual Leave PENDING: 2 days (counts to prevent overbooking -> 6 used, 6 remaining)
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 3,
+        employee_name: ferdy.name,
+        request_type: 'ANNUAL_LEAVE',
+        start_date: '2026-06-01',
+        end_date: '2026-06-02',
+        reason: 'Acara keluarga',
+        status: 'PENDING',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Sick WITHOUT doctor note: 2 days -> uses 2/3 sick quota, 0 annual leave deducted!
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 4,
+        employee_name: ferdy.name,
+        request_type: 'SICK',
+        start_date: '2026-07-05',
+        end_date: '2026-07-06',
+        reason: encodeLeaveReasonWithSickMode('Flu ringan', 'SICK', false),
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Sick WITH doctor note: 5 days -> UNLIMITED, deducts 0 from 3-day sick & 0 from 12-day annual!
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 5,
+        employee_name: ferdy.name,
+        request_type: 'SICK',
+        start_date: '2026-08-10',
+        end_date: '2026-08-14',
+        reason: encodeLeaveReasonWithSickMode('Rawat jalan sesuai surat dokter', 'SICK', true),
+        attachment_url: encodeLeaveAttachmentUrlWithMeta('https://cdn.example.com/surat.jpg', {
+          email: ferdy.email,
+          hasDoctorNote: true,
+        }),
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Urgent Leave: 3 days -> UNLIMITED, deducts 0 from annual leave!
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 6,
+        employee_name: ferdy.name,
+        request_type: 'URGENT_LEAVE',
+        start_date: '2026-09-01',
+        end_date: '2026-09-03',
+        reason: 'Urusan mendadak keluarga',
+        attachment_url: 'https://cdn.example.com/urgent.jpg',
+        status: 'PENDING',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // 2026 Late Excuse (PENDING): protects Check-In at 11:15 from being marked Telat!
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 7,
+        employee_name: ferdy.name,
+        request_type: 'LATE',
+        start_date: '2026-11-26',
+        end_date: '2026-11-26',
+        estimated_arrival_time: '11:15',
+        reason: 'Ban bocor di jalan tol',
+        attachment_url: 'https://cdn.example.com/wa-bukti.jpg',
+        status: 'PENDING',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+  ];
+
+  const q2026 = calculateEmployeeLeaveQuota(rows, ferdy, 2026);
+  assert.equal(q2026.annualRemainingDays, 6, '12 - (4 approved + 2 pending) = 6 remaining');
+  assert.equal(q2026.sickWithoutLetterRemainingDays, 1, '3 - 2 without letter = 1 remaining');
+  assert.equal(q2026.sickWithLetterDays, 5);
+  assert.equal(q2026.nextResetLabel, 'Reset otomatis 1 Jan 2027');
+
+  // Auto-reset on 1 January 2027!
+  const q2027 = calculateEmployeeLeaveQuota(rows, ferdy, 2027);
+  assert.equal(q2027.annualRemainingDays, 12);
+  assert.equal(q2027.sickWithoutLetterRemainingDays, 3);
+
+  // Over-quota validation on ANNUAL_LEAVE (requesting 7 days when 6 remain)
+  const overAnnual = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: rows,
+    requestType: 'ANNUAL_LEAVE',
+    startDate: '2026-12-01',
+    endDate: '2026-12-07',
+    reason: 'Cuti panjang',
+    hasAttachment: false,
+  });
+  assert.equal(overAnnual.valid, false);
+
+  // Over-quota validation on SICK without doctor note (requesting 2 days when 1 remains)
+  const overSickNoDoc = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: rows,
+    requestType: 'SICK',
+    startDate: '2026-12-01',
+    endDate: '2026-12-02',
+    reason: 'Demam',
+    hasDoctorNote: false,
+    hasAttachment: false,
+  });
+  assert.equal(overSickNoDoc.valid, false);
+
+  // SICK WITH doctor note for 4 days is ALLOWED even when 1 day without-letter remains!
+  const validSickWithDoc = validateLeaveRequestSubmission({
+    employee: ferdy,
+    existingLeaves: rows,
+    requestType: 'SICK',
+    startDate: '2026-12-01',
+    endDate: '2026-12-04',
+    reason: 'Istirahat sesuai surat dokter RS',
+    hasDoctorNote: true,
+    hasAttachment: true,
+  });
+  assert.equal(validSickWithDoc.valid, true);
+
+  // 3. Non-Instant Approval Protection on LATE Check-In (11:20 WIB -> 0 lateMinutes & Izin Telat!)
+  const rawCheckInLogs: AttendanceRecord[] = [
+    {
+      id: 'att_late_test',
+      staffId: ferdy.staffId,
+      email: ferdy.email,
+      staffName: ferdy.name,
+      role: ferdy.role,
+      branch: 'JKT',
+      date: '2026-11-26',
+      mode: 'WFO',
+      checkInTime: '11:20',
+      checkOutTime: '19:00',
+      regularHours: 7.7,
+      lateMinutes: 80,
+      overtimeHours: 0,
+      overtimePay: 0,
+      overtimeNote: 'Sprint event prep',
+      locationWatermark: FUTARI_HQ_ADDRESS,
+      status: 'completed',
+    },
+  ];
+
+  const protectedLogs = applyLeaveProtectionToAttendanceLogs(rawCheckInLogs, rows);
+  assert.equal(protectedLogs[0].lateMinutes, 0, 'Pending LATE request must zero out lateMinutes');
+  assert.ok(String(protectedLogs[0].mode).includes('Izin Telat'));
+
+  // Once explicitly REJECTED, lateMinutes returns to 80!
+  const rejectedRows = rows.map((r) =>
+    r.id === '7' ? { ...r, status: 'Rejected' as const, approvalStatus: 'REJECTED' as const } : r
+  );
+  const unprotectedLogs = applyLeaveProtectionToAttendanceLogs(rawCheckInLogs, rejectedRows);
+  assert.equal(unprotectedLogs[0].lateMinutes, 80);
+});
+
+test('MODUL 2 — Exclusive Vehicle Approver (Pak Rio & Nugi ONLY), Schedule Conflict Check, Calendar Approved Filter & WA Link', () => {
+  const rioLive = { name: 'Rio', email: 'rio.futari@gmail.com' };
+  const rioFixture = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_rio')!;
+  const nugi = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_nugi')!;
+  const hildasari = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_hildasari')!;
+  const erlita = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'fin_erlita')!;
+  const ade = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pm_ade')!;
+
+  assert.equal(isVehicleApprover(rioLive), true);
+  assert.equal(isVehicleApprover(rioFixture), true);
+  assert.equal(isVehicleApprover(nugi), true);
+  assert.equal(isVehicleApprover(hildasari), false, 'Executive Hilda is NOT vehicle approver');
+  assert.equal(isVehicleApprover(erlita), false, 'Finance is NOT vehicle approver');
+  assert.equal(isVehicleApprover(ade), false, 'PM is NOT vehicle approver');
+
+  const sampleBookings: CalendarEventItem[] = [
+    {
+      id: '101',
+      title: 'Loading JCC',
+      purpose: 'Loading JCC',
+      eventType: 'Booking Mobil Operasional',
+      vehicle: 'Daihatsu Granmax MOCI B 9233 SRO',
+      vehicleName: 'Daihatsu Granmax MOCI B 9233 SRO',
+      start_time: '2026-11-30T02:00:00.000Z',
+      end_time: '2026-11-30T08:00:00.000Z',
+      startDate: '2026-11-30',
+      endDate: '2026-11-30',
+      location: 'JCC Senayan',
+      destination_name: 'JCC Senayan',
+      destination_maps_url: 'https://maps.google.com/?q=JCC+Senayan',
+      approval_status: 'APPROVED',
+      admin_override_note: 'Dialihkan ke Granmax oleh Pak Rio',
+      last_modified_by: 'Rio',
+      picName: 'Ferdy',
+      branch: 'JKT',
+    },
+    {
+      id: '102',
+      title: 'Survey Kemang',
+      purpose: 'Survey Kemang',
+      eventType: 'Booking Mobil Operasional',
+      vehicle: 'Daihatsu Granmax MOCI B 9233 SRO',
+      vehicleName: 'Daihatsu Granmax MOCI B 9233 SRO',
+      start_time: '2026-12-01T02:00:00.000Z',
+      end_time: '2026-12-01T06:00:00.000Z',
+      startDate: '2026-12-01',
+      endDate: '2026-12-01',
+      location: 'Kemang',
+      approval_status: 'PENDING',
+      picName: 'Bobby',
+      branch: 'JKT',
+    },
+  ];
+
+  // Conflict detected on overlapping window
+  const conflict = findVehicleBookingConflict({
+    bookings: sampleBookings,
+    vehicleLabel: 'Daihatsu Granmax MOCI B 9233 SRO',
+    startIso: '2026-11-30T05:00:00.000Z',
+    endIso: '2026-11-30T10:00:00.000Z',
+  });
+  assert.ok(conflict);
+  assert.equal(conflict.id, '101');
+
+  // Editing booking 101 itself excludes 101 from conflict check
+  const selfConflict = findVehicleBookingConflict({
+    bookings: sampleBookings,
+    vehicleLabel: 'Daihatsu Granmax MOCI B 9233 SRO',
+    startIso: '2026-11-30T03:00:00.000Z',
+    endIso: '2026-11-30T09:00:00.000Z',
+    excludeBookingId: '101',
+  });
+  assert.equal(selfConflict, null);
+
+  // Calendar Grid shows APPROVED booking (Nov 30) and hides PENDING booking (Dec 1)
+  const novGrid = buildMonthlyCalendarGrid(2026, 10, [], sampleBookings, []);
+  const nov30 = novGrid.find((c) => c.dateStr === '2026-11-30')!;
+  const dec1 = novGrid.find((c) => c.dateStr === '2026-12-01');
+  assert.equal(nov30.carBookings.length, 1);
+  if (dec1) assert.equal(dec1.carBookings.length, 0);
+
+  // WhatsApp share URL contains override note & maps link
+  const waUrl = buildVehicleBookingWhatsAppUrl(sampleBookings[0]);
+  assert.ok(waUrl.startsWith('https://wa.me/?text='));
+  assert.ok(decodeURIComponent(waUrl).includes('Dialihkan ke Granmax oleh Pak Rio'));
+});
+
+test('Official Export & Rejected Leave Spec: PT HAMPARAN IDEA UTAMA, Telat 41 menit on Rejected LATE, Alpa + Quota Restore on Rejected Absence, OFF / CUTI status & Photo Pair Encoding', () => {
+  assert.equal(LEGAL_COMPANY_ENTITY_NAME, 'PT HAMPARAN IDEA UTAMA');
+
+  // 1. Check-In + Check-Out photo URL pair encoding/decoding
+  const encodedPhotos = encodeAttendancePhotoUrlPair(
+    'https://cdn.example.com/checkin.jpg',
+    'https://cdn.example.com/checkout.jpg'
+  );
+  const decodedPhotos = decodeAttendancePhotoUrlPair(encodedPhotos);
+  assert.equal(decodedPhotos.checkInPhotoUrl, 'https://cdn.example.com/checkin.jpg');
+  assert.equal(decodedPhotos.checkOutPhotoUrl, 'https://cdn.example.com/checkout.jpg');
+
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+
+  // 2. Actual Check-In at 10:41 WIB with LATE request:
+  //    - PENDING / APPROVED -> 0 late minutes, status 'Izin Telat', Jam In '10:41'
+  //    - REJECTED -> 41 late minutes, status 'WFO', Jam In '10:41 (Telat 41 menit)'
+  const actualCheckIn1041: AttendanceRecord[] = [
+    {
+      id: 'att_1041',
+      staffId: ferdy.staffId,
+      email: ferdy.email,
+      staffName: ferdy.name,
+      role: ferdy.role,
+      branch: 'JKT',
+      date: '2026-10-15',
+      mode: 'WFO',
+      initialMode: 'WFO',
+      checkInTime: '10:41',
+      checkOutTime: '19:00',
+      regularHours: 8.3,
+      lateMinutes: calculateLateMinutes('10:41'),
+      overtimeHours: 0,
+      overtimePay: 0,
+      overtimeNote: 'Koordinasi produksi venue',
+      task_description: 'Koordinasi produksi venue',
+      photoDataUrl: 'https://cdn.example.com/in-1041.jpg',
+      checkOutPhotoUrl: 'https://cdn.example.com/out-1900.jpg',
+      locationWatermark: FUTARI_HQ_ADDRESS,
+      status: 'completed',
+    },
+  ];
+
+  const latePending = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 901,
+      employee_name: ferdy.name,
+      request_type: 'LATE',
+      start_date: '2026-10-15',
+      end_date: '2026-10-15',
+      estimated_arrival_time: '10:45',
+      reason: 'Macet total Antasari',
+      attachment_url: 'https://cdn.example.com/wa-macet.jpg',
+      status: 'PENDING',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+
+  const syncedPending = syncAttendanceLogsWithLeave(
+    actualCheckIn1041,
+    [latePending],
+    ferdy
+  );
+  assert.equal(syncedPending[0].lateMinutes, 0);
+  assert.equal(formatOfficialAttendanceStatus(syncedPending[0]), 'Izin Telat');
+  assert.equal(formatAttendanceJamInWithLate(syncedPending[0]), '10:41');
+  assert.equal(syncedPending[0].leaveAttachmentUrl, 'https://cdn.example.com/wa-macet.jpg');
+
+  const lateRejected = {
+    ...latePending,
+    status: 'Rejected' as const,
+    approvalStatus: 'REJECTED' as const,
+    reviewedBy: 'Hildasari',
+    reviewNote: 'Bukti WA tidak valid',
+  };
+  const syncedRejectedLate = syncAttendanceLogsWithLeave(
+    actualCheckIn1041,
+    [lateRejected],
+    ferdy
+  );
+  assert.equal(syncedRejectedLate[0].lateMinutes, 41);
+  assert.equal(formatOfficialAttendanceStatus(syncedRejectedLate[0]), 'WFO');
+  assert.equal(
+    formatAttendanceJamInWithLate(syncedRejectedLate[0]),
+    '10:41 (Telat 41 menit)'
+  );
+
+  // 3. ANNUAL_LEAVE -> concise status 'OFF / CUTI' + full details in Keterangan
+  const annualApproved = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 902,
+      employee_name: ferdy.name,
+      request_type: 'ANNUAL_LEAVE',
+      start_date: '2026-10-16',
+      end_date: '2026-10-17',
+      reason: 'Acara keluarga di Bandung',
+      status: 'APPROVED',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  const syncedAnnual = syncAttendanceLogsWithLeave([], [annualApproved], ferdy);
+  assert.equal(syncedAnnual.length, 2);
+  assert.equal(formatOfficialAttendanceStatus(syncedAnnual[0]), 'OFF / CUTI');
+  assert.ok(String(syncedAnnual[0].overtimeNote).includes('Cuti Tahunan [APPROVED]'));
+  assert.ok(String(syncedAnnual[0].overtimeNote).includes('Acara keluarga di Bandung'));
+
+  // 4. Rejected Absence (ANNUAL_LEAVE & SICK without Check-In on past date) -> reverts to 'Alpa' & restores quota!
+  const annualRejected = {
+    ...annualApproved,
+    status: 'Rejected' as const,
+    approvalStatus: 'REJECTED' as const,
+  };
+  const sickRejected = mapSupabaseLeaveRequestToRecord(
+    {
+      id: 903,
+      employee_name: ferdy.name,
+      request_type: 'SICK',
+      start_date: '2026-10-18',
+      end_date: '2026-10-18',
+      reason: encodeLeaveReasonWithSickMode('Pusing', 'SICK', false),
+      status: 'REJECTED',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+
+  const syncedAlpa = syncAttendanceLogsWithLeave(
+    [],
+    [annualRejected, sickRejected],
+    ferdy
+  );
+  assert.equal(syncedAlpa.length, 3);
+  for (const row of syncedAlpa) {
+    assert.equal(formatOfficialAttendanceStatus(row), 'Alpa');
+    assert.equal(row.mode, 'Alpa');
+  }
+
+  const restoredQuota = calculateEmployeeLeaveQuota(
+    [annualRejected, sickRejected],
+    ferdy,
+    2026
+  );
+  assert.equal(restoredQuota.annualRemainingDays, 12, 'Rejected annual leave restores full 12/12 quota');
+  assert.equal(restoredQuota.sickWithoutLetterRemainingDays, 3, 'Rejected sick leave restores full 3/3 quota');
+
+  // 5. Payroll-period usage calculation for Izin Urgent (X Hari) & Izin Datang Telat (X Kali)
+  const activePeriod = { startDate: '2026-11-26', endDate: '2026-12-25' };
+  const emptyPeriodUsage = calculateLeaveUsageForPayrollPeriod([], ferdy, activePeriod);
+  assert.equal(emptyPeriodUsage.urgentDays, 0);
+  assert.equal(emptyPeriodUsage.lateCount, 0);
+
+  const samplePeriodLeaves = [
+    // Inside active period: 2 days URGENT_LEAVE (PENDING) -> +2 Hari
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 950,
+        employee_name: ferdy.name,
+        request_type: 'URGENT_LEAVE',
+        start_date: '2026-11-30',
+        end_date: '2026-12-01',
+        reason: 'Urusan keluarga mendadak',
+        status: 'PENDING',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // Spanning boundary 25 Nov - 26 Nov (APPROVED) -> clamps to 26 Nov (+1 Hari)
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 951,
+        employee_name: ferdy.name,
+        request_type: 'URGENT_LEAVE',
+        start_date: '2026-11-25',
+        end_date: '2026-11-26',
+        reason: 'Perpanjangan dokumen resmi',
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // Inside active period: LATE (APPROVED) -> +1 Kali
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 952,
+        employee_name: ferdy.name,
+        request_type: 'LATE',
+        start_date: '2026-12-03',
+        end_date: '2026-12-03',
+        estimated_arrival_time: '10:40',
+        reason: 'Ban kempes',
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // REJECTED LATE inside active period -> ignored (0 Kali)
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 953,
+        employee_name: ferdy.name,
+        request_type: 'LATE',
+        start_date: '2026-12-05',
+        end_date: '2026-12-05',
+        reason: 'Bangun kesiangan',
+        status: 'REJECTED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+    // Previous payroll period (Oct) -> ignored
+    mapSupabaseLeaveRequestToRecord(
+      {
+        id: 954,
+        employee_name: ferdy.name,
+        request_type: 'URGENT_LEAVE',
+        start_date: '2026-10-10',
+        end_date: '2026-10-12',
+        reason: 'Urusan Oktober',
+        status: 'APPROVED',
+      },
+      SEED_FUTARI_STAFF_FIXTURE
+    ),
+  ];
+
+  const periodUsage = calculateLeaveUsageForPayrollPeriod(
+    samplePeriodLeaves,
+    ferdy,
+    activePeriod
+  );
+  assert.equal(periodUsage.urgentDays, 3);
+  assert.equal(periodUsage.lateCount, 1);
 });

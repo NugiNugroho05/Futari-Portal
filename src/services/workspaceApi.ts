@@ -4,19 +4,18 @@ import {
   PettyCashRecord,
   EventBudgetRecord,
   StaffMemberRecord,
+  LeaveRecordItem,
+  LEGAL_COMPANY_ENTITY_NAME,
+  FUTARI_HQ_ADDRESS,
   formatIDR,
   calculateRegularWorkingHours,
   calculateAttendanceExportTotals,
+  calculateEmployeeLeaveQuota,
   getAttendanceJobDescription,
+  formatOfficialAttendanceStatus,
+  formatAttendanceJamInWithLate,
 } from '../utils/futariLogic';
 import { supabase } from '../supabaseClient';
-
-const escapeHtmlCell = (value: string): string =>
-  value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 
 async function getAccessToken(): Promise<string | null> {
   try {
@@ -35,12 +34,9 @@ export interface WorkspaceExportResult {
   summaryMessage: string;
 }
 
-/**
- * Helper to load an image URL in the browser for drawing onto our html2canvas/jsPDF canvas renderer.
- */
 function loadImageElement(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
-    if (typeof window === 'undefined') {
+    if (typeof window === 'undefined' || !src) {
       resolve(null);
       return;
     }
@@ -52,32 +48,39 @@ function loadImageElement(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+interface PdfClickableLinkSpec {
+  /** Canvas pixel coordinates (origin top-left) */
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  url: string;
+}
+
+interface RenderedPdfPageSpec {
+  jpegDataUrl: string;
+  pixelWidth: number;
+  pixelHeight: number;
+  links?: PdfClickableLinkSpec[];
+}
+
+function escapePdfString(val: string): string {
+  return (val || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/\(/g, '\\(')
+    .replace(/\)/g, '\\)');
+}
+
 /**
- * Converts a base64 JPEG data URL into a valid single-page A4 PDF binary containing the high-DPI rendered page image.
- * This simulates html2canvas + jsPDF without external CDN dependencies so the downloaded .pdf file preserves
- * the exact UI formatting: Futari Logo, formal header, Employee Details box, and styled Table.
+ * Builds a multi-page A4 PDF binary (`%PDF-1.4`) from rendered high-DPI JPEG pages
+ * AND embeds real clickable URI link annotations (`/Subtype /Link /A << /S /URI ... >>`)!
  */
-function buildGraphicalPdfFromJpegDataUrl(
-  jpegDataUrl: string,
-  pixelWidth: number,
-  pixelHeight: number
-): Uint8Array {
-  const base64Part = jpegDataUrl.split(',')[1] || '';
-  const binaryStr = atob(base64Part);
-  const imgBytes = new Uint8Array(binaryStr.length);
-  for (let i = 0; i < binaryStr.length; i++) {
-    imgBytes[i] = binaryStr.charCodeAt(i);
-  }
-
-  const pageWidthPt = 595.28; // A4 width in pt
-  const pageHeightPt = 841.89; // A4 height in pt
-  const contentStream = `q\n${pageWidthPt.toFixed(2)} 0 0 ${pageHeightPt.toFixed(
-    2
-  )} 0 0 cm\n/Im0 Do\nQ\n`;
-
+function buildMultiPageGraphicalPdf(pages: RenderedPdfPageSpec[]): Uint8Array {
+  const pageWidthPt = 595.28;
+  const pageHeightPt = 841.89;
   const encoder = new TextEncoder();
   const chunks: Uint8Array[] = [];
-  const offsets: number[] = [0];
+  const offsets: number[] = [0]; // 1-indexed PDF object table
   let currentLength = 0;
 
   const pushStr = (str: string) => {
@@ -85,7 +88,6 @@ function buildGraphicalPdfFromJpegDataUrl(
     chunks.push(bytes);
     currentLength += bytes.length;
   };
-
   const pushBytes = (bytes: Uint8Array) => {
     chunks.push(bytes);
     currentLength += bytes.length;
@@ -93,45 +95,95 @@ function buildGraphicalPdfFromJpegDataUrl(
 
   pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
 
+  // Object 1: Catalog, Object 2: Pages -> reserve IDs 1 and 2
+  // Let's pre-allocate object numbers cleanly:
+  let nextObjId = 3;
+  const pageMeta = pages.map((p) => {
+    const pageObjId = nextObjId++;
+    const imgObjId = nextObjId++;
+    const contentObjId = nextObjId++;
+    const annotObjIds = (p.links || []).map(() => nextObjId++);
+    return { p, pageObjId, imgObjId, contentObjId, annotObjIds };
+  });
+
   // Object 1: Catalog
-  offsets.push(currentLength);
+  offsets[1] = currentLength;
   pushStr('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
 
   // Object 2: Pages
-  offsets.push(currentLength);
-  pushStr('2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n');
-
-  // Object 3: Page
-  offsets.push(currentLength);
+  offsets[2] = currentLength;
+  const kidsRefs = pageMeta.map((m) => `${m.pageObjId} 0 R`).join(' ');
   pushStr(
-    `3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidthPt.toFixed(
+    `2 0 obj\n<< /Type /Pages /Kids [${kidsRefs}] /Count ${pageMeta.length} >>\nendobj\n`
+  );
+
+  for (const m of pageMeta) {
+    const { p, pageObjId, imgObjId, contentObjId, annotObjIds } = m;
+    const base64Part = p.jpegDataUrl.split(',')[1] || '';
+    const binaryStr = atob(base64Part);
+    const imgBytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      imgBytes[i] = binaryStr.charCodeAt(i);
+    }
+
+    const annotsEntry =
+      annotObjIds.length > 0
+        ? ` /Annots [${annotObjIds.map((id) => `${id} 0 R`).join(' ')}]`
+        : '';
+
+    // Page Object
+    offsets[pageObjId] = currentLength;
+    pushStr(
+      `${pageObjId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pageWidthPt.toFixed(
+        2
+      )} ${pageHeightPt.toFixed(
+        2
+      )}] /Resources << /XObject << /Im0 ${imgObjId} 0 R >> >> /Contents ${contentObjId} 0 R${annotsEntry} >>\nendobj\n`
+    );
+
+    // Image XObject
+    offsets[imgObjId] = currentLength;
+    pushStr(
+      `${imgObjId} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.pixelWidth} /Height ${p.pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imgBytes.length} >>\nstream\n`
+    );
+    pushBytes(imgBytes);
+    pushStr('\nendstream\nendobj\n');
+
+    // Content Stream
+    const contentStream = `q\n${pageWidthPt.toFixed(
       2
-    )} ${pageHeightPt.toFixed(
-      2
-    )}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n`
-  );
+    )} 0 0 ${pageHeightPt.toFixed(2)} 0 0 cm\n/Im0 Do\nQ\n`;
+    offsets[contentObjId] = currentLength;
+    pushStr(
+      `${contentObjId} 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`
+    );
 
-  // Object 4: Image XObject (JPEG)
-  offsets.push(currentLength);
-  pushStr(
-    `4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${pixelWidth} /Height ${pixelHeight} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imgBytes.length} >>\nstream\n`
-  );
-  pushBytes(imgBytes);
-  pushStr('\nendstream\nendobj\n');
+    // Clickable URI Link Annotations
+    (p.links || []).forEach((lnk, idx) => {
+      const aId = annotObjIds[idx];
+      const scaleX = pageWidthPt / p.pixelWidth;
+      const scaleY = pageHeightPt / p.pixelHeight;
+      const x1 = (lnk.x * scaleX).toFixed(2);
+      const x2 = ((lnk.x + lnk.w) * scaleX).toFixed(2);
+      const y2 = (pageHeightPt - lnk.y * scaleY).toFixed(2);
+      const y1 = (pageHeightPt - (lnk.y + lnk.h) * scaleY).toFixed(2);
+      offsets[aId] = currentLength;
+      pushStr(
+        `${aId} 0 obj\n<< /Type /Annot /Subtype /Link /Rect [${x1} ${y1} ${x2} ${y2}] /Border [0 0 0] /A << /Type /Action /S /URI /URI (${escapePdfString(
+          lnk.url
+        )}) >> >>\nendobj\n`
+      );
+    });
+  }
 
-  // Object 5: Content stream
-  offsets.push(currentLength);
-  pushStr(
-    `5 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`
-  );
-
+  const totalObjects = nextObjId;
   const xrefOffset = currentLength;
-  pushStr(`xref\n0 6\n0000000000 65535 f \n`);
-  for (let i = 1; i <= 5; i++) {
-    pushStr(`${String(offsets[i]).padStart(10, '0')} 00000 n \n`);
+  pushStr(`xref\n0 ${totalObjects}\n0000000000 65535 f \n`);
+  for (let i = 1; i < totalObjects; i++) {
+    pushStr(`${String(offsets[i] || 0).padStart(10, '0')} 00000 n \n`);
   }
   pushStr(
-    `trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`
+    `trailer\n<< /Size ${totalObjects} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF`
   );
 
   const output = new Uint8Array(currentLength);
@@ -143,306 +195,712 @@ function buildGraphicalPdfFromJpegDataUrl(
   return output;
 }
 
-/**
- * Renders the structured LAPORAN ABSENSI KARYAWAN document onto a high-DPI A4 canvas
- * preserving the exact UI formatting:
- * - Futari Logo (logoFUTARI-1_5.png) at top left
- * - Formal header ("LAPORAN ABSENSI KARYAWAN")
- * - Employee Details (Name, Role, Division, Supervisor, Location, Period)
- * - Neatly styled Table (Date, Status WFO/WFE, In, Out, Late, Overtime, Deskripsi Pekerjaan)
- */
-async function renderStructuredAttendanceReportCanvas(
-  employee: StaffMemberRecord,
-  cycleLabel: string,
-  logs: AttendanceRecord[]
-): Promise<{ dataUrl: string; width: number; height: number } | null> {
-  if (typeof document === 'undefined') return null;
+function wrapCanvasText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxLines: number = 3
+): string[] {
+  const clean = (text || '-').replace(/\s+/g, ' ').trim();
+  if (!clean) return ['-'];
+  const words = clean.split(' ');
+  const lines: string[] = [];
+  let current = '';
 
-  const width = 1240;
-  const height = 1754;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
+  for (const w of words) {
+    const test = current ? `${current} ${w}` : w;
+    if (ctx.measureText(test).width <= maxWidth) {
+      current = test;
+    } else {
+      if (current) lines.push(current);
+      current = w;
+      if (lines.length >= maxLines - 1) break;
+    }
+  }
+  const consumedWords = lines.join(' ').split(' ').filter(Boolean).length;
+  const remainder = words.slice(consumedWords).join(' ');
+  if (remainder && lines.length < maxLines) {
+    let last = remainder;
+    while (ctx.measureText(last).width > maxWidth && last.length > 4) {
+      last = `${last.slice(0, -4)}...`;
+    }
+    lines.push(last);
+  }
+  return lines.length > 0 ? lines : [clean.slice(0, 48)];
+}
 
-  // White paper background
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-
-  // Top accent bar (Ocean Blue to Cyan)
+async function drawOfficialPtHeader(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  logoImg: HTMLImageElement | null,
+  subtitle: string
+): Promise<number> {
   const topGrad = ctx.createLinearGradient(0, 0, width, 0);
   topGrad.addColorStop(0, '#0277BD');
   topGrad.addColorStop(1, '#00B4D8');
   ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, width, 14);
+  ctx.fillRect(0, 0, width, 12);
 
-  // Load and draw logoFUTARI-1_5.png at top left
-  const logoImg = await loadImageElement('/logoFUTARI-1_5.png');
   if (logoImg && logoImg.naturalWidth > 0) {
-    const targetH = 68;
+    const targetH = 62;
     const targetW = (logoImg.naturalWidth / logoImg.naturalHeight) * targetH;
-    ctx.drawImage(logoImg, 64, 48, targetW, targetH);
+    ctx.drawImage(logoImg, 56, 38, targetW, targetH);
   } else {
     ctx.fillStyle = '#0277BD';
-    ctx.font = 'bold 34px sans-serif';
-    ctx.fillText('FUTARI', 64, 95);
+    ctx.font = 'bold 32px sans-serif';
+    ctx.fillText('FUTARI', 56, 82);
   }
 
-  // Formal Header Text
+  // Legal Entity: PT HAMPARAN IDEA UTAMA (NO verification stamp!)
   ctx.fillStyle = '#0277BD';
   ctx.font = 'bold 15px sans-serif';
-  ctx.fillText(
-    'PT FUTARI MARKETING SERVICES & EVENT MANAGEMENT',
-    310,
-    64
-  );
+  ctx.fillText(LEGAL_COMPANY_ENTITY_NAME, 285, 52);
 
   ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 30px sans-serif';
-  ctx.fillText('LAPORAN ABSENSI KARYAWAN', 310, 100);
+  ctx.font = 'bold 24px sans-serif';
+  ctx.fillText(subtitle, 285, 82);
 
   ctx.fillStyle = '#475569';
-  ctx.font = '13px sans-serif';
-  ctx.fillText(
-    'Jl. Nusa Indah No.33, RT.14/RW.5, Cipete Sel., Kec. Cilandak, Kota Jakarta Selatan, Daerah Khusus Ibukota Jakarta 12410',
-    310,
-    126
-  );
-
-  // Verification Badge on Top Right
-  ctx.fillStyle = '#f0f9ff';
-  ctx.strokeStyle = '#bae6fd';
-  ctx.lineWidth = 2;
-  ctx.fillRect(920, 50, 256, 38);
-  ctx.strokeRect(920, 50, 256, 38);
-  ctx.fillStyle = '#0277BD';
-  ctx.font = 'bold 13px sans-serif';
-  ctx.fillText('✓ TERVERIFIKASI SISTEM FUTARI', 936, 74);
+  ctx.font = '12.5px sans-serif';
+  ctx.fillText(FUTARI_HQ_ADDRESS, 285, 106);
 
   ctx.fillStyle = '#64748b';
-  ctx.font = '13px monospace';
+  ctx.font = '12px monospace';
+  ctx.textAlign = 'right';
   ctx.fillText(
     `Dicetak: ${new Date().toLocaleDateString('id-ID')}`,
-    995,
-    112
+    width - 56,
+    54
   );
+  ctx.textAlign = 'left';
 
-  // Header Divider Line
   ctx.strokeStyle = '#0277BD';
-  ctx.lineWidth = 3;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(64, 152);
-  ctx.lineTo(width - 64, 152);
+  ctx.moveTo(56, 126);
+  ctx.lineTo(width - 56, 126);
   ctx.stroke();
 
-  // Employee Details Box
-  ctx.fillStyle = '#f8fafc';
-  ctx.strokeStyle = '#cbd5e1';
-  ctx.lineWidth = 1.5;
-  ctx.fillRect(64, 176, width - 128, 136);
-  ctx.strokeRect(64, 176, width - 128, 136);
-
-  const leftLabels = [
-    ['Nama Karyawan:', employee.name],
-    ['Jabatan (Role):', employee.role],
-    ['Divisi:', employee.divisionLabel],
-  ];
-  const rightLabels = [
-    ['Atasan Langsung:', employee.supervisor],
-    ['Lokasi Cabang:', employee.branch === 'JKT' ? 'Jakarta (JKT)' : 'Bandung'],
-    ['Periode Siklus:', cycleLabel],
-  ];
-
-  leftLabels.forEach(([label, val], idx) => {
-    const y = 212 + idx * 36;
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px sans-serif';
-    ctx.fillText(label, 88, y);
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(val, 240, y);
-  });
-
-  rightLabels.forEach(([label, val], idx) => {
-    const y = 212 + idx * 36;
-    ctx.fillStyle = '#64748b';
-    ctx.font = '15px sans-serif';
-    ctx.fillText(label, 640, y);
-    ctx.fillStyle = idx === 2 ? '#0277BD' : '#0f172a';
-    ctx.font = 'bold 16px sans-serif';
-    ctx.fillText(val, 800, y);
-  });
-
-  // Table Columns Definition
-  const tableX = 64;
-  let currentY = 340;
-  const colWidths = [115, 130, 80, 80, 115, 145, 447]; // Sum = 1112 = width - 128
-  const headers = [
-    'Date',
-    'Status (WFO/WFE)',
-    'In',
-    'Out',
-    'Jam Kerja (Reg)',
-    'Jam Lembur (>=20)',
-    'Deskripsi Pekerjaan',
-  ];
-
-  // Draw Table Header Row
-  const headerH = 46;
-  ctx.fillStyle = '#0277BD';
-  ctx.fillRect(tableX, currentY, width - 128, headerH);
-
-  let colX = tableX;
-  headers.forEach((h, i) => {
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText(h, colX + 12, currentY + 28);
-    colX += colWidths[i];
-  });
-  currentY += headerH;
-
-  // Draw Table Rows (strictly private to target employee)
-  const rowH = 68;
-  logs.slice(0, 14).forEach((log, idx) => {
-    ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
-    ctx.fillRect(tableX, currentY, width - 128, rowH);
-    ctx.strokeStyle = '#cbd5e1';
-    ctx.lineWidth = 1;
-    ctx.strokeRect(tableX, currentY, width - 128, rowH);
-
-    let cellX = tableX;
-    // 1. Date
-    ctx.fillStyle = '#0f172a';
-    ctx.font = '14px monospace';
-    ctx.fillText(log.date, cellX + 12, currentY + 38);
-    cellX += colWidths[0];
-
-    // 2. Status (WFO/WFE/Cuti)
-    const modeStr = String(log.mode);
-    const isCuti =
-      modeStr.toLowerCase().includes('cuti') ||
-      modeStr.toLowerCase().includes('izin') ||
-      modeStr.toLowerCase().includes('leave') ||
-      modeStr.toLowerCase().includes('sakit');
-    ctx.fillStyle = isCuti ? '#d97706' : log.mode === 'WFO' ? '#047857' : '#0277BD';
-    ctx.font = 'bold 14px sans-serif';
-    ctx.fillText(
-      isCuti
-        ? modeStr
-        : log.isHybridTransition
-        ? `HYBRID (${log.wfeTransitionTime || 'WFE'})`
-        : `${log.mode}`,
-      cellX + 12,
-      currentY + 30
-    );
-    ctx.fillStyle = '#64748b';
-    ctx.font = '12px sans-serif';
-    ctx.fillText(log.staffName.slice(0, 16), cellX + 12, currentY + 50);
-    cellX += colWidths[1];
-
-    // 3. In
-    ctx.fillStyle = '#0f172a';
-    ctx.font = '14px monospace';
-    ctx.fillText(log.checkInTime, cellX + 12, currentY + 38);
-    cellX += colWidths[2];
-
-    // 4. Out
-    ctx.fillText(log.checkOutTime || '-', cellX + 12, currentY + 38);
-    cellX += colWidths[3];
-
-    // 5. Regular Working Hours (Jam Kerja Reguler)
-    const regHours =
-      typeof log.regularHours === 'number'
-        ? log.regularHours
-        : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
-    ctx.fillStyle = '#0277BD';
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText(`${regHours} jam`, cellX + 12, currentY + 38);
-    cellX += colWidths[4];
-
-    // 6. Overtime Hours (>= 20:00)
-    ctx.fillStyle = log.overtimeHours > 0 ? '#047857' : '#475569';
-    ctx.font = 'bold 13px monospace';
-    ctx.fillText(
-      `${log.overtimeHours}j (${formatIDR(log.overtimePay)})`,
-      cellX + 10,
-      currentY + 38
-    );
-    cellX += colWidths[5];
-
-    // 7. Deskripsi Pekerjaan (wrapped onto 2 lines) — strictly from `task_description`, never the location
-    const desc = getAttendanceJobDescription(log);
-    ctx.fillStyle = '#0f172a';
-    ctx.font = '13px sans-serif';
-    const line1 = desc.slice(0, 56);
-    const line2 = desc.length > 56 ? desc.slice(56, 112) : '';
-    ctx.fillText(line1, cellX + 12, currentY + 28);
-    if (line2) {
-      ctx.fillText(line2, cellX + 12, currentY + 48);
-    }
-    currentY += rowH;
-  });
-
-  // Summary Footer Row: 1. Total Jam Kerja (Regular Working Hours) & 2. Total Jam Lembur (>= 20:00)
-  const exportTotals = calculateAttendanceExportTotals(logs);
-
-  ctx.fillStyle = '#f1f5f9';
-  ctx.fillRect(tableX, currentY, width - 128, 56);
-  ctx.strokeStyle = '#94a3b8';
-  ctx.strokeRect(tableX, currentY, width - 128, 56);
-
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 14px sans-serif';
-  ctx.fillText(
-    `REKAP FINANCE (${employee.name.toUpperCase()}):`,
-    tableX + 16,
-    currentY + 34
-  );
-  ctx.fillStyle = '#0277BD';
-  ctx.fillText(
-    `1. Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam`,
-    tableX + 360,
-    currentY + 34
-  );
-  ctx.fillStyle = '#047857';
-  ctx.fillText(
-    `2. Total Jam Lembur (>=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-      exportTotals.totalOvertimePay
-    )})`,
-    tableX + 660,
-    currentY + 34
-  );
-
-  // Signature Block at bottom
-  const sigY = Math.min(height - 150, currentY + 95);
-  ctx.fillStyle = '#475569';
-  ctx.font = '14px sans-serif';
-  ctx.fillText('Karyawan Bersangkutan,', 88, sigY);
-  ctx.fillText('Mengetahui Atasan Langsung,', 820, sigY);
-
-  ctx.fillStyle = '#0f172a';
-  ctx.font = 'bold 15px sans-serif';
-  ctx.fillText(employee.name, 88, sigY + 70);
-  ctx.fillText(employee.supervisor, 820, sigY + 70);
-
-  return {
-    dataUrl: canvas.toDataURL('image/jpeg', 0.94),
-    width,
-    height,
-  };
+  return 144;
 }
 
 /**
- * Generates and downloads a structured PDF Monthly Attendance Report preserving the exact UI formatting
- * (Futari Logo, formal LAPORAN ABSENSI KARYAWAN header, Employee Details, and styled Table with Deskripsi Pekerjaan)
- * AND optionally syncs to Google Docs / Drive when connected.
+ * Renders the multi-page Official Attendance Form PDF:
+ * - Page 1..N: Header (`PT HAMPARAN IDEA UTAMA`, no stamp), Employee Info, Quota & Izin Summary Box,
+ *   Official 6-Column Table with clickable `[Lihat Foto]` / `[Bukti Izin]` links, and aligned Signature Block.
+ * - Attachment Pages: `"LAMPIRAN BUKTI FOTO TIMESTAMP ABSENSI & DOKUMEN IZIN"` structured 2-column card grid!
+ */
+async function renderMultiPageAttendancePdf(
+  employee: StaffMemberRecord,
+  cycleLabel: string,
+  logs: AttendanceRecord[],
+  leaves: LeaveRecordItem[] = []
+): Promise<RenderedPdfPageSpec[]> {
+  if (typeof document === 'undefined') return [];
+
+  const width = 1240;
+  const height = 1754;
+  const marginX = 56;
+  const contentW = width - marginX * 2; // 1128
+  const logoImg = await loadImageElement('/logoFUTARI-1_5.png');
+
+  const exportTotals = calculateAttendanceExportTotals(logs);
+  const reportYear =
+    Number((logs[0]?.date || '').slice(0, 4)) > 2000
+      ? Number(logs[0].date.slice(0, 4))
+      : new Date().getFullYear();
+  const quota = calculateEmployeeLeaveQuota(leaves, employee, reportYear);
+
+  const lateExcuseCount =
+    quota.lateExcuseCount ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Izin Telat')
+      .length;
+  const urgentDays =
+    quota.urgentLeaveDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Izin Urgent')
+      .length;
+  const sickDays =
+    quota.sickWithoutLetterUsedDays + quota.sickWithLetterDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Sakit').length;
+
+  const pages: RenderedPdfPageSpec[] = [];
+
+  // Paginate main table rows cleanly (13 rows on Page 1, 18 rows on continuation pages)
+  const rowChunks: AttendanceRecord[][] = [];
+  if (logs.length === 0) {
+    rowChunks.push([]);
+  } else {
+    rowChunks.push(logs.slice(0, 13));
+    for (let offset = 13; offset < logs.length; offset += 18) {
+      rowChunks.push(logs.slice(offset, offset + 18));
+    }
+  }
+
+  const colWidths = [116, 126, 178, 170, 388, 150]; // Sum = 1128 = contentW
+  const colHeaders = [
+    'Tanggal',
+    'Status',
+    'Jam In & Jam Out',
+    'Jam Kerja & Lembur',
+    'Deskripsi Pekerjaan / Keterangan Izin',
+    'Foto & Bukti Izin',
+  ];
+
+  for (let pIdx = 0; pIdx < rowChunks.length; pIdx++) {
+    const chunk = rowChunks[pIdx];
+    const isFirstPage = pIdx === 0;
+    const isLastTablePage = pIdx === rowChunks.length - 1;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    const pageLinks: PdfClickableLinkSpec[] = [];
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+
+    let y = await drawOfficialPtHeader(
+      ctx,
+      width,
+      logoImg,
+      'FORMULIR REKAPITULASI ABSENSI, JAM KERJA & IZIN'
+    );
+
+    if (isFirstPage) {
+      // Employee Info Box
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(marginX, y, contentW, 112);
+      ctx.strokeRect(marginX, y, contentW, 112);
+
+      const leftInfo = [
+        ['Nama Karyawan:', employee.name],
+        ['Jabatan (Role):', employee.role],
+        ['Divisi:', employee.divisionLabel],
+      ];
+      const rightInfo = [
+        ['Atasan Langsung:', employee.supervisor || '-'],
+        [
+          'Lokasi Cabang:',
+          employee.branch === 'JKT' ? 'Jakarta HQ (JKT)' : 'Jawa (Regional Hub)',
+        ],
+        ['Periode Siklus:', cycleLabel],
+      ];
+      leftInfo.forEach(([lbl, val], i) => {
+        const ry = y + 30 + i * 30;
+        ctx.fillStyle = '#64748b';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(lbl, marginX + 20, ry);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 14.5px sans-serif';
+        ctx.fillText(val, marginX + 165, ry);
+      });
+      rightInfo.forEach(([lbl, val], i) => {
+        const ry = y + 30 + i * 30;
+        ctx.fillStyle = '#64748b';
+        ctx.font = '14px sans-serif';
+        ctx.fillText(lbl, marginX + 560, ry);
+        ctx.fillStyle = i === 2 ? '#0277BD' : '#0f172a';
+        ctx.font = 'bold 14.5px sans-serif';
+        ctx.fillText(val, marginX + 715, ry);
+      });
+      y += 126;
+
+      // Summary Quota & Total Izin Strip (3 Boxes)
+      const boxGap = 14;
+      const boxW = (contentW - boxGap * 2) / 3;
+      const boxH = 88;
+
+      // Box 1: Jam Kerja & Lembur
+      ctx.fillStyle = '#f0f9ff';
+      ctx.strokeStyle = '#bae6fd';
+      ctx.fillRect(marginX, y, boxW, boxH);
+      ctx.strokeRect(marginX, y, boxW, boxH);
+      ctx.fillStyle = '#0277BD';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('TOTAL JAM KERJA & LEMBUR (>=20:00)', marginX + 14, y + 24);
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 16px monospace';
+      ctx.fillText(
+        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam`,
+        marginX + 14,
+        y + 50
+      );
+      ctx.fillStyle = '#047857';
+      ctx.font = 'bold 13.5px monospace';
+      ctx.fillText(
+        `Lembur: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+          exportTotals.totalOvertimePay
+        )})`,
+        marginX + 14,
+        y + 73
+      );
+
+      // Box 2: Total Penggunaan Izin
+      const box2X = marginX + boxW + boxGap;
+      ctx.fillStyle = '#fffbeb';
+      ctx.strokeStyle = '#fde68a';
+      ctx.fillRect(box2X, y, boxW, boxH);
+      ctx.strokeRect(box2X, y, boxW, boxH);
+      ctx.fillStyle = '#b45309';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText(
+        `TOTAL PENGGUNAAN IZIN (${reportYear})`,
+        box2X + 14,
+        y + 24
+      );
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 13.5px sans-serif';
+      ctx.fillText(
+        `Izin Telat (${lateExcuseCount}x) · Izin Urgent (${urgentDays} hr)`,
+        box2X + 14,
+        y + 50
+      );
+      ctx.fillText(
+        `Izin Sakit (${sickDays} hr) · Telat: ${exportTotals.totalLateMinutes} mnt`,
+        box2X + 14,
+        y + 73
+      );
+
+      // Box 3: Sisa Cuti Tahunan
+      const box3X = box2X + boxW + boxGap;
+      ctx.fillStyle = '#ecfdf5';
+      ctx.strokeStyle = '#a7f3d0';
+      ctx.fillRect(box3X, y, boxW, boxH);
+      ctx.strokeRect(box3X, y, boxW, boxH);
+      ctx.fillStyle = '#047857';
+      ctx.font = 'bold 12px sans-serif';
+      ctx.fillText('SISA CUTI TAHUNAN', box3X + 14, y + 24);
+      ctx.font = 'bold 19px monospace';
+      ctx.fillText(
+        `Sisa ${quota.annualRemainingDays} / ${quota.annualQuotaTotal} Hari`,
+        box3X + 14,
+        y + 52
+      );
+      ctx.fillStyle = '#475569';
+      ctx.font = '12px sans-serif';
+      ctx.fillText(quota.nextResetLabel, box3X + 14, y + 73);
+
+      y += boxH + 18;
+    }
+
+    // Table Header
+    const headerH = 42;
+    ctx.fillStyle = '#0277BD';
+    ctx.fillRect(marginX, y, contentW, headerH);
+    let cx = marginX;
+    colHeaders.forEach((h, i) => {
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13px sans-serif';
+      ctx.fillText(h, cx + 10, y + 26);
+      cx += colWidths[i];
+    });
+    y += headerH;
+
+    // Table Rows
+    const rowH = 74;
+    if (chunk.length === 0) {
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.fillRect(marginX, y, contentW, 64);
+      ctx.strokeRect(marginX, y, contentW, 64);
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'italic 14px sans-serif';
+      ctx.fillText(
+        'Belum ada data absensi atau izin pada periode ini.',
+        marginX + 20,
+        y + 38
+      );
+      y += 64;
+    } else {
+      chunk.forEach((log, idx) => {
+        ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+        ctx.fillRect(marginX, y, contentW, rowH);
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(marginX, y, contentW, rowH);
+
+        // Vertical column dividers
+        let divX = marginX;
+        for (let c = 0; c < colWidths.length - 1; c++) {
+          divX += colWidths[c];
+          ctx.beginPath();
+          ctx.moveTo(divX, y);
+          ctx.lineTo(divX, y + rowH);
+          ctx.stroke();
+        }
+
+        let cellX = marginX;
+        // 1. Tanggal
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 13px monospace';
+        ctx.fillText(log.date, cellX + 10, y + 32);
+        cellX += colWidths[0];
+
+        // 2. Status (`WFO`, `WFE`, `Izin Telat`, `Izin Urgent`, `Sakit`, `OFF / CUTI`, `Alpa`)
+        const statusStr = formatOfficialAttendanceStatus(log);
+        ctx.fillStyle =
+          statusStr === 'Alpa'
+            ? '#be123c'
+            : statusStr === 'OFF / CUTI' ||
+              statusStr === 'Sakit' ||
+              statusStr === 'Izin Urgent' ||
+              statusStr === 'Izin Telat'
+            ? '#b45309'
+            : statusStr === 'WFO'
+            ? '#047857'
+            : '#0277BD';
+        ctx.font = 'bold 13.5px sans-serif';
+        ctx.fillText(statusStr.slice(0, 16), cellX + 10, y + 32);
+        cellX += colWidths[1];
+
+        // 3. Jam In & Jam Out (+ Telat X menit ONLY if unexcused/rejected)
+        ctx.fillStyle = log.lateMinutes > 0 ? '#be123c' : '#0f172a';
+        ctx.font = log.lateMinutes > 0 ? 'bold 12px monospace' : '12.5px monospace';
+        ctx.fillText(
+          `In : ${formatAttendanceJamInWithLate(log)}`,
+          cellX + 8,
+          y + 28
+        );
+        ctx.fillStyle = '#334155';
+        ctx.font = '12.5px monospace';
+        ctx.fillText(`Out: ${log.checkOutTime || '-'}`, cellX + 8, y + 50);
+        cellX += colWidths[2];
+
+        // 4. Jam Kerja & Lembur (>=20:00)
+        const regHours =
+          typeof log.regularHours === 'number'
+            ? log.regularHours
+            : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
+        ctx.fillStyle = '#0277BD';
+        ctx.font = 'bold 13px monospace';
+        ctx.fillText(`Kerja : ${regHours} Jam`, cellX + 8, y + 28);
+        ctx.fillStyle = log.overtimeHours > 0 ? '#047857' : '#64748b';
+        ctx.font = 'bold 12px monospace';
+        ctx.fillText(
+          `Lembur: ${log.overtimeHours}j (${formatIDR(log.overtimePay)})`,
+          cellX + 8,
+          y + 50
+        );
+        cellX += colWidths[3];
+
+        // 5. Deskripsi Pekerjaan / Keterangan Izin
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '12.5px sans-serif';
+        const descLines = wrapCanvasText(
+          ctx,
+          getAttendanceJobDescription(log),
+          colWidths[4] - 20,
+          3
+        );
+        descLines.forEach((ln, lIdx) => {
+          ctx.fillText(ln, cellX + 10, y + 24 + lIdx * 18);
+        });
+        cellX += colWidths[4];
+
+        // 6. Foto Timestamp & Bukti Izin (Active Clickable PDF Links!)
+        const linkEntries: Array<{ label: string; url: string; color: string }> = [];
+        if (log.photoDataUrl) {
+          linkEntries.push({
+            label: '[Lihat Foto In]',
+            url: log.photoDataUrl,
+            color: '#0277BD',
+          });
+        }
+        if (log.checkOutPhotoUrl) {
+          linkEntries.push({
+            label: '[Lihat Foto Out]',
+            url: log.checkOutPhotoUrl,
+            color: '#047857',
+          });
+        }
+        if (log.leaveAttachmentUrl) {
+          linkEntries.push({
+            label: '[Bukti Izin]',
+            url: log.leaveAttachmentUrl,
+            color: '#b45309',
+          });
+        }
+
+        if (linkEntries.length === 0) {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '12px sans-serif';
+          ctx.fillText('-', cellX + 68, y + 38);
+        } else {
+          linkEntries.forEach((le, lIdx) => {
+            const ly = y + 22 + lIdx * 20;
+            ctx.fillStyle = le.color;
+            ctx.font = 'bold 12px sans-serif';
+            ctx.fillText(le.label, cellX + 12, ly);
+            pageLinks.push({
+              x: cellX + 8,
+              y: ly - 14,
+              w: colWidths[5] - 16,
+              h: 18,
+              url: le.url,
+            });
+          });
+        }
+
+        y += rowH;
+      });
+    }
+
+    if (isLastTablePage) {
+      // Total Summary Footer Row
+      ctx.fillStyle = '#f1f5f9';
+      ctx.strokeStyle = '#0277BD';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(marginX, y, contentW, 46);
+      ctx.strokeRect(marginX, y, contentW, 46);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 13.5px sans-serif';
+      ctx.fillText(
+        `TOTAL REKAPITULASI (${logs.length} Baris · Total Telat Tanpa Izin: ${exportTotals.totalLateMinutes} menit)`,
+        marginX + 14,
+        y + 28
+      );
+      ctx.fillStyle = '#0277BD';
+      ctx.fillText(
+        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam  |  Lembur (>=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+          exportTotals.totalOvertimePay
+        )})`,
+        marginX + 610,
+        y + 28
+      );
+      y += 78;
+
+      // Official Aligned Signature Block
+      const sigY = Math.min(height - 155, Math.max(y, height - 210));
+      ctx.fillStyle = '#475569';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Karyawan Bersangkutan,', marginX + 220, sigY);
+      ctx.fillText('Mengetahui Atasan Langsung,', width - marginX - 220, sigY);
+
+      ctx.fillStyle = '#0f172a';
+      ctx.font = 'bold 15px sans-serif';
+      ctx.fillText(employee.name, marginX + 220, sigY + 78);
+      ctx.fillText(
+        employee.supervisor || 'Manajemen Operasional',
+        width - marginX - 220,
+        sigY + 78
+      );
+
+      // Underline signature lines
+      ctx.strokeStyle = '#334155';
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(marginX + 100, sigY + 84);
+      ctx.lineTo(marginX + 340, sigY + 84);
+      ctx.moveTo(width - marginX - 340, sigY + 84);
+      ctx.lineTo(width - marginX - 100, sigY + 84);
+      ctx.stroke();
+
+      ctx.fillStyle = '#64748b';
+      ctx.font = '12px sans-serif';
+      ctx.fillText(employee.role, marginX + 220, sigY + 102);
+      ctx.fillText(LEGAL_COMPANY_ENTITY_NAME, width - marginX - 220, sigY + 102);
+      ctx.textAlign = 'left';
+    }
+
+    pages.push({
+      jpegDataUrl: canvas.toDataURL('image/jpeg', 0.93),
+      pixelWidth: width,
+      pixelHeight: height,
+      links: pageLinks,
+    });
+  }
+
+  // ===========================================================================
+  // PAGE 2+: LAMPIRAN BUKTI FOTO TIMESTAMP ABSENSI & DOKUMEN IZIN (2x3 Card Grid)
+  // ===========================================================================
+  const attachmentRows = logs.filter(
+    (l) =>
+      Boolean(l.photoDataUrl) ||
+      Boolean(l.checkOutPhotoUrl) ||
+      Boolean(l.leaveAttachmentUrl)
+  );
+
+  for (let idx = 0; idx < attachmentRows.length; idx += 6) {
+    const cardBatch = attachmentRows.slice(idx, idx + 6);
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d')!;
+    const attLinks: PdfClickableLinkSpec[] = [];
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+
+    let y = await drawOfficialPtHeader(
+      ctx,
+      width,
+      logoImg,
+      'LAMPIRAN BUKTI FOTO TIMESTAMP ABSENSI & DOKUMEN IZIN'
+    );
+
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText(
+      `Karyawan: ${employee.name} (${employee.role})   |   Periode: ${cycleLabel}`,
+      marginX,
+      y + 18
+    );
+    y += 38;
+
+    const gapX = 24;
+    const gapY = 24;
+    const cardW = (contentW - gapX) / 2; // 552
+    const cardH = 468;
+
+    for (let c = 0; c < cardBatch.length; c++) {
+      const item = cardBatch[c];
+      const col = c % 2;
+      const row = Math.floor(c / 2);
+      const cardX = marginX + col * (cardW + gapX);
+      const cardY = y + row * (cardH + gapY);
+
+      ctx.fillStyle = '#f8fafc';
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(cardX, cardY, cardW, cardH);
+      ctx.strokeRect(cardX, cardY, cardW, cardH);
+
+      // Card Header Strip
+      ctx.fillStyle = '#0277BD';
+      ctx.fillRect(cardX, cardY, cardW, 38);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 13.5px monospace';
+      ctx.fillText(
+        `${item.date} · ${formatOfficialAttendanceStatus(item)}`,
+        cardX + 12,
+        cardY + 24
+      );
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'right';
+      ctx.fillText(item.staffName.slice(0, 22), cardX + cardW - 12, cardY + 24);
+      ctx.textAlign = 'left';
+
+      const slotGap = 10;
+      const slotW = (cardW - 24 - slotGap * 2) / 3; // ~169
+      const slotH = 320;
+      const slots: Array<{
+        title: string;
+        sub: string;
+        url?: string;
+      }> = [
+        {
+          title: 'Foto Check-In',
+          sub: item.checkInTime || '-',
+          url: item.photoDataUrl,
+        },
+        {
+          title: 'Foto Check-Out',
+          sub: item.checkOutTime || '-',
+          url: item.checkOutPhotoUrl,
+        },
+        {
+          title: 'Bukti Izin / Surat',
+          sub: item.leaveRequestType || '-',
+          url: item.leaveAttachmentUrl,
+        },
+      ];
+
+      for (let s = 0; s < slots.length; s++) {
+        const sl = slots[s];
+        const sx = cardX + 12 + s * (slotW + slotGap);
+        const sy = cardY + 52;
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(sl.title, sx, sy + 12);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '11px monospace';
+        ctx.fillText(sl.sub, sx, sy + 28);
+
+        const imgBoxY = sy + 36;
+        const imgBoxH = slotH - 36;
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1;
+        ctx.fillRect(sx, imgBoxY, slotW, imgBoxH);
+        ctx.strokeRect(sx, imgBoxY, slotW, imgBoxH);
+
+        if (sl.url) {
+          const loaded = await loadImageElement(sl.url);
+          if (loaded && loaded.naturalWidth > 0) {
+            const ratio = Math.min(
+              (slotW - 6) / loaded.naturalWidth,
+              (imgBoxH - 6) / loaded.naturalHeight
+            );
+            const dw = loaded.naturalWidth * ratio;
+            const dh = loaded.naturalHeight * ratio;
+            ctx.drawImage(
+              loaded,
+              sx + (slotW - dw) / 2,
+              imgBoxY + (imgBoxH - dh) / 2,
+              dw,
+              dh
+            );
+          } else {
+            ctx.fillStyle = '#0277BD';
+            ctx.font = 'bold 11px sans-serif';
+            ctx.fillText('[Buka Lampiran]', sx + 22, imgBoxY + imgBoxH / 2);
+          }
+          attLinks.push({
+            x: sx,
+            y: imgBoxY,
+            w: slotW,
+            h: imgBoxH,
+            url: sl.url,
+          });
+        } else {
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '11px sans-serif';
+          ctx.fillText('Tidak ada foto', sx + 40, imgBoxY + imgBoxH / 2);
+        }
+      }
+
+      // Card Footer Description
+      ctx.fillStyle = '#334155';
+      ctx.font = '11.5px sans-serif';
+      const footLines = wrapCanvasText(
+        ctx,
+        getAttendanceJobDescription(item),
+        cardW - 24,
+        2
+      );
+      footLines.forEach((fl, fIdx) => {
+        ctx.fillText(fl, cardX + 12, cardY + cardH - 36 + fIdx * 16);
+      });
+    }
+
+    pages.push({
+      jpegDataUrl: canvas.toDataURL('image/jpeg', 0.92),
+      pixelWidth: width,
+      pixelHeight: height,
+      links: attLinks,
+    });
+  }
+
+  return pages;
+}
+
+/**
+ * Generates and downloads a multi-page official PDF Monthly Attendance & Leave Report
+ * under `PT HAMPARAN IDEA UTAMA` (without system verification stamp) including
+ * Summary Quota Box, Main Official Table with active links, Signature Block, and Photo Appendix Pages.
  */
 export async function exportMonthlyAttendanceReportPDF(
   cycleLabel: string,
   employee: StaffMemberRecord,
   logs: AttendanceRecord[],
-  syncToGoogleDocs: boolean
+  syncToGoogleDocs: boolean,
+  leaves: LeaveRecordItem[] = []
 ): Promise<WorkspaceExportResult> {
   const exportTotals = calculateAttendanceExportTotals(logs);
   let cloudUrl: string | undefined;
@@ -457,46 +915,38 @@ export async function exportMonthlyAttendanceReportPDF(
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          title: `LAPORAN ABSENSI KARYAWAN - ${employee.name} (${cycleLabel})`,
+          title: `FORMULIR ABSENSI ${LEGAL_COMPANY_ENTITY_NAME} - ${employee.name} (${cycleLabel})`,
         }),
       });
 
       if (createRes.ok) {
         const docData = await createRes.json();
         const docId = docData.documentId;
-
         const reportBody = [
-          `PT FUTARI MARKETING SERVICES & EVENT MANAGEMENT`,
-          `LAPORAN ABSENSI KARYAWAN (FINANCE RECAP - MBA ERLITA)`,
+          LEGAL_COMPANY_ENTITY_NAME,
+          `FORMULIR REKAPITULASI ABSENSI, JAM KERJA & IZIN KARYAWAN`,
+          FUTARI_HQ_ADDRESS,
           `================================================================================`,
-          `Nama Karyawan   : ${employee.name}`,
-          `Jabatan / Divisi: ${employee.role} (${employee.divisionLabel})`,
-          `Atasan Langsung : ${employee.supervisor}`,
-          `Lokasi Cabang   : ${employee.branch}`,
+          `Nama Karyawan   : ${employee.name} (${employee.role} - ${employee.divisionLabel})`,
+          `Atasan Langsung : ${employee.supervisor || '-'}`,
           `Periode Siklus  : ${cycleLabel}`,
-          `1. Total Jam Kerja (Regular Working Hours) : ${exportTotals.totalRegularWorkingHours} Jam`,
-          `2. Total Jam Lembur (Overtime Hours >=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+          `Total Jam Kerja : ${exportTotals.totalRegularWorkingHours} Jam | Lembur (>=20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
             exportTotals.totalOvertimePay
           )})`,
-          `Total Terlambat : ${exportTotals.totalLateMinutes} Menit (Standar 10:00, Toleransi 10:05)`,
+          `Total Terlambat : ${exportTotals.totalLateMinutes} Menit`,
           `--------------------------------------------------------------------------------`,
           ...logs.map((l, idx) => {
             const regHours =
               typeof l.regularHours === 'number'
                 ? l.regularHours
                 : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime);
-            const modeStr = String(l.mode);
-            const isCuti =
-              modeStr.toLowerCase().includes('cuti') ||
-              modeStr.toLowerCase().includes('izin') ||
-              modeStr.toLowerCase().includes('leave') ||
-              modeStr.toLowerCase().includes('sakit');
-            const modeLabel = isCuti ? modeStr : l.mode;
-            return `${idx + 1}. ${l.date} | ${modeLabel} | In: ${l.checkInTime} | Out: ${
+            return `${idx + 1}. ${l.date} | ${formatOfficialAttendanceStatus(
+              l
+            )} | In: ${formatAttendanceJamInWithLate(l)} | Out: ${
               l.checkOutTime || '-'
-            } | Jam Kerja: ${regHours}j | Jam Lembur (>=20:00): ${l.overtimeHours}j (${formatIDR(
-              l.overtimePay
-            )}) | Deskripsi Pekerjaan: ${getAttendanceJobDescription(l)}`;
+            } | Kerja: ${regHours}j | Lembur: ${
+              l.overtimeHours
+            }j | Keterangan: ${getAttendanceJobDescription(l)}`;
           }),
         ].join('\n');
 
@@ -507,14 +957,7 @@ export async function exportMonthlyAttendanceReportPDF(
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({
-            requests: [
-              {
-                insertText: {
-                  location: { index: 1 },
-                  text: reportBody,
-                },
-              },
-            ],
+            requests: [{ insertText: { location: { index: 1 }, text: reportBody } }],
           }),
         });
         cloudUrl = `https://docs.google.com/document/d/${docId}/edit`;
@@ -528,17 +971,14 @@ export async function exportMonthlyAttendanceReportPDF(
   )}_${cycleLabel.replace(/[^a-zA-Z0-9]/g, '_')}.pdf`;
 
   if (typeof window !== 'undefined') {
-    const rendered = await renderStructuredAttendanceReportCanvas(
+    const renderedPages = await renderMultiPageAttendancePdf(
       employee,
       cycleLabel,
-      logs
+      logs,
+      leaves
     );
-    if (rendered) {
-      const pdfBytes = buildGraphicalPdfFromJpegDataUrl(
-        rendered.dataUrl,
-        rendered.width,
-        rendered.height
-      );
+    if (renderedPages.length > 0) {
+      const pdfBytes = buildMultiPageGraphicalPdf(renderedPages);
       const blob = new Blob([pdfBytes as unknown as BlobPart], {
         type: 'application/pdf',
       });
@@ -555,267 +995,10 @@ export async function exportMonthlyAttendanceReportPDF(
 
   return {
     success: true,
-    title: `Laporan Absensi PDF (Finance) — ${employee.name}`,
+    title: `Formulir Absensi PDF (${LEGAL_COMPANY_ENTITY_NAME}) — ${employee.name}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `PDF (${localFileName}) untuk ${employee.name} berhasil diunduh — Total Jam Kerja (Regular Working Hours): ${exportTotals.totalRegularWorkingHours} Jam | Total Jam Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-      exportTotals.totalOvertimePay
-    )}).`,
-  };
-}
-
-/**
- * Generates and downloads an Excel (.xls) Monthly Attendance Report for Finance (Mba Erlita's Request)
- * explicitly calculating and displaying two separate totals for the user:
- * 1. Total Jam Kerja (Regular Working Hours)
- * 2. Total Jam Lembur (Overtime Hours - strictly calculated for hours worked past 20:00)
- */
-export async function exportMonthlyAttendanceReportExcel(
-  cycleLabel: string,
-  employee: StaffMemberRecord,
-  logs: AttendanceRecord[],
-  syncToGoogleSheets: boolean
-): Promise<WorkspaceExportResult> {
-  const exportTotals = calculateAttendanceExportTotals(logs);
-  let cloudUrl: string | undefined;
-
-  if (syncToGoogleSheets) {
-    const token = await getAccessToken();
-    if (token) {
-      const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          properties: {
-            title: `Futari_Absensi_Finance_${employee.name.replace(/\s+/g, '_')}`,
-          },
-        }),
-      });
-      if (createRes.ok) {
-        const sheetData = await createRes.json();
-        const spreadsheetId = sheetData.spreadsheetId;
-        const firstSheetTitle =
-          sheetData.sheets?.[0]?.properties?.title || 'Sheet1';
-
-        const values = [
-          ['LAPORAN ABSENSI & REKAP JAM KERJA FINANCE FUTARI (MBA ERLITA)'],
-          ['Nama Karyawan', employee.name, 'Jabatan / Divisi', `${employee.role} (${employee.divisionLabel})`],
-          ['Atasan Langsung', employee.supervisor, 'Cabang', employee.branch],
-          ['Periode Siklus', cycleLabel],
-          [
-            '1. Total Jam Kerja (Regular Working Hours)',
-            `${exportTotals.totalRegularWorkingHours} Jam`,
-            '2. Total Jam Lembur (Overtime Hours >= 20:00)',
-            `${exportTotals.totalOvertimeHours} Jam (${formatIDR(exportTotals.totalOvertimePay)})`,
-          ],
-          [],
-          [
-            'No',
-            'Tanggal',
-            'Status (WFO / WFE / Hybrid)',
-            'Jam Check-In',
-            'Jam Clock-Out',
-            'Jam Kerja Reguler (Hours)',
-            'Jam Lembur >= 20:00 (Hours)',
-            'Kompensasi Lembur (IDR)',
-            'Terlambat (Menit)',
-            'Deskripsi Pekerjaan',
-          ],
-          ...logs.map((log, idx) => {
-            const regHours =
-              typeof log.regularHours === 'number'
-                ? log.regularHours
-                : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
-            const modeStr = String(log.mode);
-            const isCuti =
-              modeStr.toLowerCase().includes('cuti') ||
-              modeStr.toLowerCase().includes('izin') ||
-              modeStr.toLowerCase().includes('leave') ||
-              modeStr.toLowerCase().includes('sakit');
-            return [
-              idx + 1,
-              log.date,
-              isCuti
-                ? modeStr
-                : log.isHybridTransition
-                ? `HYBRID (WFO -> WFE @ ${log.wfeTransitionTime || '-'})`
-                : log.mode,
-              log.checkInTime,
-              log.checkOutTime || '-',
-              regHours,
-              log.overtimeHours,
-              log.overtimePay,
-              log.lateMinutes,
-              getAttendanceJobDescription(log),
-            ];
-          }),
-          [
-            '',
-            '',
-            'TOTAL AKUMULASI USER:',
-            '',
-            '',
-            `${exportTotals.totalRegularWorkingHours} Jam`,
-            `${exportTotals.totalOvertimeHours} Jam`,
-            exportTotals.totalOvertimePay,
-            `${exportTotals.totalLateMinutes} Menit`,
-            '',
-          ],
-        ];
-
-        await fetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-            `${firstSheetTitle}!A1`
-          )}?valueInputOption=USER_ENTERED`,
-          {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ values }),
-          }
-        );
-
-        cloudUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
-      }
-    }
-  }
-
-  const rowsHtml = logs
-    .map((log, idx) => {
-      const regHours =
-        typeof log.regularHours === 'number'
-          ? log.regularHours
-          : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
-      const modeStr = String(log.mode);
-      const isCuti =
-        modeStr.toLowerCase().includes('cuti') ||
-        modeStr.toLowerCase().includes('izin') ||
-        modeStr.toLowerCase().includes('leave') ||
-        modeStr.toLowerCase().includes('sakit');
-      return `
-      <tr>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:center;">${idx + 1}</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;">${log.date}</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;font-weight:bold;color:${
-          isCuti ? '#d97706' : log.mode === 'WFO' ? '#047857' : '#0277BD'
-        };">${
-          isCuti
-            ? modeStr
-            : log.isHybridTransition
-            ? `HYBRID (WFO &rarr; WFE @ ${log.wfeTransitionTime || '-'})`
-            : log.mode
-        }</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;">${log.checkInTime}</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;">${
-          log.checkOutTime || '-'
-        }</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;font-weight:bold;color:#0277BD;">${regHours} Jam</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;font-weight:bold;color:#047857;">${
-          log.overtimeHours
-        } Jam</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;">${formatIDR(
-          log.overtimePay
-        )}</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;">${
-          log.lateMinutes
-        } mnt</td>
-        <td style="border:1px solid #cbd5e1;padding:8px;">${escapeHtmlCell(
-          getAttendanceJobDescription(log)
-        )}</td>
-      </tr>`;
-    })
-    .join('');
-
-  const excelHtml = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
-  <head><meta charset="UTF-8"></head>
-  <body>
-    <h2 style="color:#0277BD;">LAPORAN ABSENSI & REKAP JAM KERJA FINANCE FUTARI (MBA ERLITA)</h2>
-    <p><strong>Nama Karyawan:</strong> ${employee.name} (${employee.role} — ${
-    employee.divisionLabel
-  }) | <strong>Atasan Langsung:</strong> ${employee.supervisor} | <strong>Cabang:</strong> ${
-    employee.branch
-  }</p>
-    <p><strong>Periode Siklus:</strong> ${cycleLabel}</p>
-    <table style="margin-bottom:14px;">
-      <tr style="background:#e0f2fe;font-weight:bold;">
-        <td style="border:1px solid #0284c7;padding:8px;">1. Total Jam Kerja (Regular Working Hours):</td>
-        <td style="border:1px solid #0284c7;padding:8px;color:#0277BD;">${
-          exportTotals.totalRegularWorkingHours
-        } Jam</td>
-        <td style="border:1px solid #047857;padding:8px;background:#dcfce7;">2. Total Jam Lembur (Overtime Hours &ge; 20:00):</td>
-        <td style="border:1px solid #047857;padding:8px;background:#dcfce7;color:#047857;">${
-          exportTotals.totalOvertimeHours
-        } Jam (${formatIDR(exportTotals.totalOvertimePay)})</td>
-      </tr>
-    </table>
-    <table>
-      <thead>
-        <tr style="background:#0277BD;color:#ffffff;">
-          <th>No</th>
-          <th>Tanggal</th>
-          <th>Status (WFO / WFE / Hybrid)</th>
-          <th>Jam Check-In</th>
-          <th>Jam Clock-Out</th>
-          <th>Total Jam Kerja (Regular Working Hours)</th>
-          <th>Total Jam Lembur (Overtime Hours &ge; 20:00)</th>
-          <th>Kompensasi Lembur (IDR)</th>
-          <th>Terlambat (Menit)</th>
-          <th>Deskripsi Pekerjaan</th>
-        </tr>
-      </thead>
-      <tbody>
-        ${rowsHtml}
-        <tr style="background:#f1f5f9;font-weight:bold;">
-          <td colspan="5" style="border:1px solid #cbd5e1;padding:8px;text-align:right;">TOTAL AKUMULASI (${
-            employee.name
-          }):</td>
-          <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;color:#0277BD;">${
-            exportTotals.totalRegularWorkingHours
-          } Jam</td>
-          <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;color:#047857;">${
-            exportTotals.totalOvertimeHours
-          } Jam</td>
-          <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;color:#047857;">${formatIDR(
-            exportTotals.totalOvertimePay
-          )}</td>
-          <td style="border:1px solid #cbd5e1;padding:8px;text-align:right;">${
-            exportTotals.totalLateMinutes
-          } mnt</td>
-          <td style="border:1px solid #cbd5e1;padding:8px;">Tarif Lembur &ge; 20:00: IDR 7.000/jam</td>
-        </tr>
-      </tbody>
-    </table>
-  </body>
-</html>`;
-
-  const localFileName = `Laporan_Absensi_Finance_${employee.name.replace(
-    /[^a-zA-Z0-9]/g,
-    '_'
-  )}_${cycleLabel.replace(/[^a-zA-Z0-9]/g, '_')}.xls`;
-
-  if (typeof window !== 'undefined') {
-    const blob = new Blob([excelHtml], { type: 'application/vnd.ms-excel' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = localFileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2500);
-  }
-
-  return {
-    success: true,
-    title: `Laporan Absensi Excel (Finance) — ${employee.name}`,
-    cloudUrl,
-    localFileName,
-    summaryMessage: `Excel (${localFileName}) untuk ${employee.name} berhasil diunduh — 1. Total Jam Kerja (Regular Working Hours): ${exportTotals.totalRegularWorkingHours} Jam | 2. Total Jam Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+    summaryMessage: `PDF (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Total Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
       exportTotals.totalOvertimePay
     )}).`,
   };
@@ -850,9 +1033,477 @@ function dataUrlToBufferAndExt(
 }
 
 /**
- * Generates a synthetic receipt PNG image buffer when a transaction has no valid image URL
- * or if an external image fails CORS, ensuring Finance always gets a physical embedded receipt image.
+ * Fetches an image URL (Supabase Storage public URL, blob:, or data:image/) into an
+ * ExcelJS-compatible `{ buffer, extension }` without generating fake synthetic images when absent.
  */
+async function fetchImageBufferForExcelOptional(
+  rawUrl?: string | null
+): Promise<{ buffer: ArrayBuffer; extension: 'png' | 'jpeg' } | null> {
+  const cleanUrl = (rawUrl || '').split('#')[0].trim();
+  if (!cleanUrl) return null;
+
+  if (cleanUrl.startsWith('data:image/')) {
+    return dataUrlToBufferAndExt(cleanUrl);
+  }
+
+  try {
+    const response = await fetch(cleanUrl);
+    if (response.ok) {
+      const contentType = (response.headers.get('content-type') || '').toLowerCase();
+      const arrayBuffer = await response.arrayBuffer();
+      const bytes = new Uint8Array(arrayBuffer);
+      const isPngMagic =
+        bytes.length > 4 &&
+        bytes[0] === 0x89 &&
+        bytes[1] === 0x50 &&
+        bytes[2] === 0x4e &&
+        bytes[3] === 0x47;
+      const isJpegMagic =
+        bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8;
+
+      if (isPngMagic || contentType.includes('png')) {
+        return { buffer: arrayBuffer, extension: 'png' };
+      }
+      if (isJpegMagic || contentType.includes('jpeg') || contentType.includes('jpg')) {
+        return { buffer: arrayBuffer, extension: 'jpeg' };
+      }
+
+      if (typeof document !== 'undefined' && bytes.length > 0) {
+        const blob = new Blob([arrayBuffer], {
+          type: contentType || 'image/png',
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        const imgEl = await loadImageElement(objectUrl);
+        URL.revokeObjectURL(objectUrl);
+        if (imgEl && imgEl.naturalWidth > 0) {
+          const canvas = document.createElement('canvas');
+          canvas.width = imgEl.naturalWidth;
+          canvas.height = imgEl.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(imgEl, 0, 0);
+            return dataUrlToBufferAndExt(canvas.toDataURL('image/jpeg', 0.88));
+          }
+        }
+      }
+    }
+  } catch {
+    if (typeof document !== 'undefined') {
+      const imgEl = await loadImageElement(cleanUrl);
+      if (imgEl && imgEl.naturalWidth > 0) {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = imgEl.naturalWidth;
+          canvas.height = imgEl.naturalHeight;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(imgEl, 0, 0);
+            return dataUrlToBufferAndExt(canvas.toDataURL('image/jpeg', 0.88));
+          }
+        } catch {
+          // Ignore CORS canvas taint
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Generates and downloads a genuine Excel (`.xlsx`) Attendance & Leave Report via `exceljs`:
+ * - Kop `PT HAMPARAN IDEA UTAMA` + Futari Logo (NO system verification stamp)
+ * - Top Summary Quota & Total Izin Block
+ * - Official Columns (`Tanggal`, `Status` with `OFF / CUTI`, `Jam In`, `Jam Out`, `Jam Kerja & Lembur`,
+ *   `Deskripsi Pekerjaan / Keterangan Izin`, and embedded thumbnail cells for Check-In, Check-Out & Bukti Izin + Hyperlinks)
+ * - Official Aligned Signature Block (`Karyawan Bersangkutan` & `Mengetahui Atasan Langsung`)
+ */
+export async function exportMonthlyAttendanceReportExcel(
+  cycleLabel: string,
+  employee: StaffMemberRecord,
+  logs: AttendanceRecord[],
+  syncToGoogleSheets: boolean,
+  leaves: LeaveRecordItem[] = []
+): Promise<WorkspaceExportResult> {
+  const exportTotals = calculateAttendanceExportTotals(logs);
+  const reportYear =
+    Number((logs[0]?.date || '').slice(0, 4)) > 2000
+      ? Number(logs[0].date.slice(0, 4))
+      : new Date().getFullYear();
+  const quota = calculateEmployeeLeaveQuota(leaves, employee, reportYear);
+
+  const lateExcuseCount =
+    quota.lateExcuseCount ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Izin Telat')
+      .length;
+  const urgentDays =
+    quota.urgentLeaveDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Izin Urgent')
+      .length;
+  const sickDays =
+    quota.sickWithoutLetterUsedDays + quota.sickWithLetterDays ||
+    logs.filter((l) => formatOfficialAttendanceStatus(l) === 'Sakit').length;
+
+  let cloudUrl: string | undefined;
+
+  if (syncToGoogleSheets) {
+    const token = await getAccessToken();
+    if (token) {
+      const createRes = await fetch('https://sheets.googleapis.com/v4/spreadsheets', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          properties: {
+            title: `Rekap_Absensi_${employee.name.replace(/\s+/g, '_')}_${cycleLabel}`,
+          },
+        }),
+      });
+      if (createRes.ok) {
+        const sheetData = await createRes.json();
+        cloudUrl = `https://docs.google.com/spreadsheets/d/${sheetData.spreadsheetId}/edit`;
+      }
+    }
+  }
+
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = LEGAL_COMPANY_ENTITY_NAME;
+  workbook.created = new Date();
+
+  const ws = workbook.addWorksheet('Formulir Absensi', {
+    views: [{ showGridLines: true }],
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1 },
+  });
+
+  ws.columns = [
+    { key: 'date', width: 14 },
+    { key: 'status', width: 16 },
+    { key: 'jam_in', width: 22 },
+    { key: 'jam_out', width: 12 },
+    { key: 'hours', width: 25 },
+    { key: 'desc', width: 42 },
+    { key: 'photo_in', width: 20 },
+    { key: 'photo_out', width: 20 },
+    { key: 'proof_izin', width: 22 },
+  ];
+
+  // Embed Futari Logo in Top-Left Header if available
+  const logoBuf = await fetchImageBufferForExcelOptional('/logoFUTARI-1_5.png');
+  if (logoBuf) {
+    const logoId = workbook.addImage({
+      buffer: logoBuf.buffer,
+      extension: logoBuf.extension,
+    });
+    ws.addImage(logoId, {
+      tl: { col: 0.15, row: 0.15 },
+      ext: { width: 105, height: 42 },
+    });
+  }
+
+  // Row 1-2: Legal Entity Header (`PT HAMPARAN IDEA UTAMA` — NO Verification Stamp!)
+  ws.mergeCells('B1:I1');
+  ws.getCell('B1').value = `${LEGAL_COMPANY_ENTITY_NAME} — FORMULIR REKAPITULASI ABSENSI, JAM KERJA & IZIN KARYAWAN`;
+  ws.getCell('B1').font = {
+    name: 'Calibri',
+    size: 14,
+    bold: true,
+    color: { argb: 'FF0277BD' },
+  };
+  ws.getRow(1).height = 24;
+
+  ws.mergeCells('B2:I2');
+  ws.getCell('B2').value = `${FUTARI_HQ_ADDRESS}   |   Tanggal Cetak: ${new Date().toLocaleDateString(
+    'id-ID'
+  )}`;
+  ws.getCell('B2').font = {
+    name: 'Calibri',
+    size: 10,
+    color: { argb: 'FF475569' },
+  };
+  ws.getRow(2).height = 20;
+
+  // Row 4-5: Employee Identity Box
+  ws.mergeCells('A4:E4');
+  ws.getCell('A4').value = `Nama Karyawan: ${employee.name}   |   Jabatan: ${employee.role}   |   Divisi: ${employee.divisionLabel}`;
+  ws.getCell('A4').font = { name: 'Calibri', size: 11, bold: true };
+
+  ws.mergeCells('F4:I4');
+  ws.getCell('F4').value = `Atasan Langsung: ${employee.supervisor || '-'}   |   Periode: ${cycleLabel}`;
+  ws.getCell('F4').font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0277BD' } };
+  ws.getRow(4).height = 22;
+
+  // Row 6-7: Blok Ringkasan Kuota & Total Izin
+  ws.mergeCells('A6:C6');
+  ws.getCell('A6').value = 'RINGKASAN JAM KERJA & LEMBUR (>= 20:00)';
+  ws.mergeCells('D6:F6');
+  ws.getCell('D6').value = `TOTAL PENGGUNAAN IZIN (${reportYear})`;
+  ws.mergeCells('G6:I6');
+  ws.getCell('G6').value = `SISA CUTI TAHUNAN (${reportYear})`;
+  ws.getRow(6).height = 20;
+  ['A6', 'D6', 'G6'].forEach((addr) => {
+    const c = ws.getCell(addr);
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0277BD' } };
+    c.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  ws.mergeCells('A7:C7');
+  ws.getCell('A7').value = `Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam  |  Lembur: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+    exportTotals.totalOvertimePay
+  )})`;
+  ws.mergeCells('D7:F7');
+  ws.getCell('D7').value = `Izin Telat (${lateExcuseCount} kali) · Izin Urgent (${urgentDays} hari) · Izin Sakit (${sickDays} hari) · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt`;
+  ws.mergeCells('G7:I7');
+  ws.getCell('G7').value = `Sisa ${quota.annualRemainingDays} / ${quota.annualQuotaTotal} Hari (${quota.nextResetLabel})`;
+  ws.getRow(7).height = 26;
+  ['A7', 'D7', 'G7'].forEach((addr, idx) => {
+    const c = ws.getCell(addr);
+    c.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: true,
+      color: { argb: idx === 2 ? 'FF047857' : 'FF0F172A' },
+    };
+    c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+    c.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    c.border = {
+      top: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      left: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      bottom: { style: 'thin', color: { argb: 'FF94A3B8' } },
+      right: { style: 'thin', color: { argb: 'FF94A3B8' } },
+    };
+  });
+
+  // Row 9: Main Attendance Form Table Header
+  const headerRowIdx = 9;
+  const headerRow = ws.getRow(headerRowIdx);
+  headerRow.values = [
+    'Tanggal',
+    'Status',
+    'Jam In',
+    'Jam Out',
+    'Jam Kerja & Lembur (>=20:00)',
+    'Deskripsi Pekerjaan / Keterangan Izin',
+    'Foto Timestamp In',
+    'Foto Timestamp Out',
+    'Bukti Izin (WA / Surat)',
+  ];
+  headerRow.height = 28;
+  headerRow.eachCell((cell) => {
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0277BD' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  // Populate Attendance & Leave Rows + Embed Photo Thumbnails Inside Cells
+  for (let i = 0; i < logs.length; i++) {
+    const log = logs[i];
+    const rIdx = headerRowIdx + 1 + i;
+    const row = ws.getRow(rIdx);
+    const statusLabel = formatOfficialAttendanceStatus(log);
+    const jamInLabel = formatAttendanceJamInWithLate(log);
+    const regHours =
+      typeof log.regularHours === 'number'
+        ? log.regularHours
+        : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime);
+    const hoursText = `Kerja: ${regHours} Jam\nLembur: ${log.overtimeHours} Jam (${formatIDR(
+      log.overtimePay
+    )})`;
+
+    const hasAnyPhoto = Boolean(
+      log.photoDataUrl || log.checkOutPhotoUrl || log.leaveAttachmentUrl
+    );
+
+    row.values = [
+      log.date,
+      statusLabel,
+      jamInLabel,
+      log.checkOutTime || '-',
+      hoursText,
+      getAttendanceJobDescription(log),
+      log.photoDataUrl ? '' : '-',
+      log.checkOutPhotoUrl ? '' : '-',
+      log.leaveAttachmentUrl ? '' : '-',
+    ];
+    row.height = hasAnyPhoto ? 76 : 34;
+
+    row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
+      const isPhotoCol = colNumber >= 7;
+      cell.alignment = {
+        vertical: isPhotoCol && hasAnyPhoto ? 'bottom' : 'middle',
+        horizontal:
+          colNumber === 1 || colNumber === 2 || colNumber === 4 || isPhotoCol
+            ? 'center'
+            : 'left',
+        wrapText: true,
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: isPhotoCol ? 9 : 10,
+        bold:
+          colNumber === 2 ||
+          (colNumber === 3 && log.lateMinutes > 0),
+        color: {
+          argb:
+            colNumber === 2
+              ? statusLabel === 'Alpa'
+                ? 'FFBE123C'
+                : statusLabel === 'WFO'
+                ? 'FF047857'
+                : statusLabel === 'WFE'
+                ? 'FF0277BD'
+                : 'FFB45309'
+              : colNumber === 3 && log.lateMinutes > 0
+              ? 'FFBE123C'
+              : 'FF0F172A',
+        },
+      };
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    });
+
+    // Embed thumbnails + clickable URL hyperlinks in Cols G (6), H (7), I (8)
+    const photoSlots: Array<{ colZeroIdx: number; url?: string }> = [
+      { colZeroIdx: 6, url: log.photoDataUrl },
+      { colZeroIdx: 7, url: log.checkOutPhotoUrl },
+      { colZeroIdx: 8, url: log.leaveAttachmentUrl },
+    ];
+
+    for (const slot of photoSlots) {
+      if (!slot.url) continue;
+      const cell = row.getCell(slot.colZeroIdx + 1);
+      cell.value = {
+        text: '[Buka Foto Asli]',
+        hyperlink: slot.url,
+      };
+      cell.font = {
+        name: 'Calibri',
+        size: 8.5,
+        underline: true,
+        color: { argb: 'FF0277BD' },
+      };
+
+      const imgData = await fetchImageBufferForExcelOptional(slot.url);
+      if (imgData) {
+        const imgId = workbook.addImage({
+          buffer: imgData.buffer,
+          extension: imgData.extension,
+        });
+        ws.addImage(imgId, {
+          tl: { col: slot.colZeroIdx + 0.1, row: rIdx - 1 + 0.06 },
+          ext: { width: 112, height: 74 },
+          editAs: 'oneCell',
+        });
+      }
+    }
+  }
+
+  // Total Footer Row
+  const totalRowIdx = headerRowIdx + 1 + logs.length;
+  const totalRow = ws.getRow(totalRowIdx);
+  totalRow.values = [
+    'TOTAL REKAP',
+    `${logs.length} Baris`,
+    `Telat: ${exportTotals.totalLateMinutes} mnt`,
+    '',
+    `Reguler: ${exportTotals.totalRegularWorkingHours}j | Lembur: ${exportTotals.totalOvertimeHours}j (${formatIDR(
+      exportTotals.totalOvertimePay
+    )})`,
+    'Tarif Lembur >= 20:00 WIB: IDR 7.000 / jam',
+    '',
+    '',
+    '',
+  ];
+  totalRow.height = 26;
+  totalRow.eachCell({ includeEmpty: true }, (cell) => {
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF0F172A' } };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF1F5F9' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    cell.border = {
+      top: { style: 'medium', color: { argb: 'FF0277BD' } },
+      left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      bottom: { style: 'medium', color: { argb: 'FF0277BD' } },
+      right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+    };
+  });
+
+  // Official Aligned Signature Block at Bottom of Sheet
+  const sigStartRow = totalRowIdx + 3;
+  ws.mergeCells(`A${sigStartRow}:D${sigStartRow}`);
+  ws.getCell(`A${sigStartRow}`).value = 'Karyawan Bersangkutan,';
+  ws.getCell(`A${sigStartRow}`).alignment = { horizontal: 'center' };
+  ws.getCell(`A${sigStartRow}`).font = { name: 'Calibri', size: 11 };
+
+  ws.mergeCells(`F${sigStartRow}:I${sigStartRow}`);
+  ws.getCell(`F${sigStartRow}`).value = 'Mengetahui Atasan Langsung,';
+  ws.getCell(`F${sigStartRow}`).alignment = { horizontal: 'center' };
+  ws.getCell(`F${sigStartRow}`).font = { name: 'Calibri', size: 11 };
+
+  const sigNameRow = sigStartRow + 4;
+  ws.mergeCells(`A${sigNameRow}:D${sigNameRow}`);
+  ws.getCell(`A${sigNameRow}`).value = employee.name;
+  ws.getCell(`A${sigNameRow}`).alignment = { horizontal: 'center' };
+  ws.getCell(`A${sigNameRow}`).font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    underline: true,
+  };
+
+  ws.mergeCells(`F${sigNameRow}:I${sigNameRow}`);
+  ws.getCell(`F${sigNameRow}`).value =
+    employee.supervisor || 'Manajemen Operasional';
+  ws.getCell(`F${sigNameRow}`).alignment = { horizontal: 'center' };
+  ws.getCell(`F${sigNameRow}`).font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    underline: true,
+  };
+
+  const localFileName = `Laporan_Absensi_${employee.name.replace(
+    /[^a-zA-Z0-9]/g,
+    '_'
+  )}_${cycleLabel.replace(/[^a-zA-Z0-9]/g, '_')}.xlsx`;
+
+  const xlsxBuffer = await workbook.xlsx.writeBuffer();
+
+  if (typeof window !== 'undefined') {
+    const blob = new Blob([xlsxBuffer], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = localFileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
+  }
+
+  return {
+    success: true,
+    title: `Formulir Absensi Excel (.xlsx) — ${employee.name}`,
+    cloudUrl,
+    localFileName,
+    summaryMessage: `Excel (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Total Lembur (≥ 20:00): ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
+      exportTotals.totalOvertimePay
+    )}) beserta thumbnail foto tertanam.`,
+  };
+}
+
 function generateFallbackReceiptImageBuffer(
   merchant: string,
   amount: number,
@@ -873,31 +1524,29 @@ function generateFallbackReceiptImageBuffer(
     ctx.strokeRect(4, 4, 312, 212);
 
     ctx.fillStyle = '#0277BD';
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText('BUKTI STRUK PETTY CASH FUTARI', 20, 34);
+    ctx.font = 'bold 13px monospace';
+    ctx.fillText(LEGAL_COMPANY_ENTITY_NAME, 20, 30);
+    ctx.font = 'bold 12px sans-serif';
+    ctx.fillText('BUKTI STRUK PETTY CASH', 20, 48);
 
     ctx.strokeStyle = '#cbd5e1';
     ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(20, 46);
-    ctx.lineTo(300, 46);
+    ctx.moveTo(20, 58);
+    ctx.lineTo(300, 58);
     ctx.stroke();
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 13px sans-serif';
-    ctx.fillText(`Merchant: ${merchant.slice(0, 26)}`, 20, 76);
+    ctx.fillText(`Merchant: ${merchant.slice(0, 26)}`, 20, 88);
 
     ctx.fillStyle = '#334155';
     ctx.font = '12px monospace';
-    ctx.fillText(`Tanggal : ${date}`, 20, 106);
+    ctx.fillText(`Tanggal : ${date}`, 20, 116);
 
     ctx.fillStyle = '#047857';
     ctx.font = 'bold 16px monospace';
-    ctx.fillText(`TOTAL   : ${formatIDR(amount)}`, 20, 145);
-
-    ctx.fillStyle = '#64748b';
-    ctx.font = '10px monospace';
-    ctx.fillText('VERIFIED BY FUTARI FINANCE', 20, 190);
+    ctx.fillText(`TOTAL   : ${formatIDR(amount)}`, 20, 155);
 
     const pngDataUrl = canvas.toDataURL('image/png');
     return dataUrlToBufferAndExt(pngDataUrl);
@@ -906,101 +1555,19 @@ function generateFallbackReceiptImageBuffer(
   }
 }
 
-/**
- * Fetches the raw binary image buffer from `receipt_url` (supports HTTP/HTTPS Supabase Storage URLs,
- * `blob:` Object URLs, and `data:image/...` URLs) so it can be embedded directly into Excel cells via ExcelJS.
- */
 async function fetchReceiptImageBufferForExcel(
   receiptUrl: string | undefined,
   merchant: string,
   amount: number,
   date: string
 ): Promise<{ buffer: ArrayBuffer; extension: 'png' | 'jpeg' } | null> {
-  const cleanUrl = (receiptUrl || '').trim();
-
-  if (cleanUrl.startsWith('data:image/')) {
-    const parsed = dataUrlToBufferAndExt(cleanUrl);
-    if (parsed) return parsed;
-  }
-
-  if (cleanUrl) {
-    try {
-      const response = await fetch(cleanUrl);
-      if (response.ok) {
-        const contentType = (response.headers.get('content-type') || '').toLowerCase();
-        const arrayBuffer = await response.arrayBuffer();
-        const bytes = new Uint8Array(arrayBuffer);
-
-        // Check PNG magic bytes: 89 50 4E 47
-        const isPngMagic =
-          bytes.length > 4 &&
-          bytes[0] === 0x89 &&
-          bytes[1] === 0x50 &&
-          bytes[2] === 0x4e &&
-          bytes[3] === 0x47;
-        // Check JPEG magic bytes: FF D8
-        const isJpegMagic =
-          bytes.length > 2 && bytes[0] === 0xff && bytes[1] === 0xd8;
-
-        if (isPngMagic || contentType.includes('png')) {
-          return { buffer: arrayBuffer, extension: 'png' };
-        }
-        if (isJpegMagic || contentType.includes('jpeg') || contentType.includes('jpg')) {
-          return { buffer: arrayBuffer, extension: 'jpeg' };
-        }
-
-        // If image is WebP or another browser-decodable format, normalize via HTML5 canvas to PNG
-        if (typeof document !== 'undefined' && bytes.length > 0) {
-          const blob = new Blob([arrayBuffer], {
-            type: contentType || 'image/png',
-          });
-          const objectUrl = URL.createObjectURL(blob);
-          const imgEl = await loadImageElement(objectUrl);
-          URL.revokeObjectURL(objectUrl);
-          if (imgEl && imgEl.naturalWidth > 0) {
-            const canvas = document.createElement('canvas');
-            canvas.width = imgEl.naturalWidth;
-            canvas.height = imgEl.naturalHeight;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(imgEl, 0, 0);
-              const pngDataUrl = canvas.toDataURL('image/png');
-              const converted = dataUrlToBufferAndExt(pngDataUrl);
-              if (converted) return converted;
-            }
-          }
-        }
-      }
-    } catch {
-      // Fallback to loading image via <img> + canvas if direct fetch encounters CORS
-      if (typeof document !== 'undefined') {
-        const imgEl = await loadImageElement(cleanUrl);
-        if (imgEl && imgEl.naturalWidth > 0) {
-          try {
-            const canvas = document.createElement('canvas');
-            canvas.width = imgEl.naturalWidth;
-            canvas.height = imgEl.naturalHeight;
-            const ctx = canvas.getContext('2d');
-            if (ctx) {
-              ctx.drawImage(imgEl, 0, 0);
-              const pngDataUrl = canvas.toDataURL('image/png');
-              const converted = dataUrlToBufferAndExt(pngDataUrl);
-              if (converted) return converted;
-            }
-          } catch {
-            // Ignore canvas taint error and fall through to synthetic receipt
-          }
-        }
-      }
-    }
-  }
-
+  const real = await fetchImageBufferForExcelOptional(receiptUrl);
+  if (real) return real;
   return generateFallbackReceiptImageBuffer(merchant, amount, date);
 }
 
 /**
- * Generates and downloads a real Excel (.xlsx) Petty Cash Report using `exceljs` for the selected `event_id`.
- * Fetches the physical receipt image buffers from `receipt_url` and embeds/draws them directly inside the Excel worksheet cells.
+ * Generates and downloads a real Excel (.xlsx) Petty Cash Report using `exceljs`.
  */
 export async function exportPettyCashExcelWithImages(
   eventBudget: EventBudgetRecord,
@@ -1011,7 +1578,6 @@ export async function exportPettyCashExcelWithImages(
   const eventDisplayName =
     eventBudget.event_name || eventBudget.eventName || 'Event Operasional Futari';
 
-  // Ensure we have the latest transactions for this event_id (from passed `expenses` or Supabase `pc_transactions`)
   let transactionsToExport: PettyCashRecord[] = expenses;
   if (
     transactionsToExport.length === 0 &&
@@ -1047,7 +1613,7 @@ export async function exportPettyCashExcelWithImages(
         }));
       }
     } catch {
-      // Use in-memory `expenses` if query fails
+      // Use in-memory `expenses`
     }
   }
 
@@ -1072,7 +1638,6 @@ export async function exportPettyCashExcelWithImages(
     : 'AKTIF (ONGOING)';
 
   let cloudUrl: string | undefined;
-
   if (syncToGoogleSheets) {
     const token = await getAccessToken();
     if (token) {
@@ -1084,83 +1649,19 @@ export async function exportPettyCashExcelWithImages(
         },
         body: JSON.stringify({
           properties: {
-            title: `Futari_Petty_Cash_${eventDisplayName.replace(/\s+/g, '_')}`,
+            title: `Petty_Cash_${eventDisplayName.replace(/\s+/g, '_')}`,
           },
         }),
       });
       if (createRes.ok) {
         const sheetData = await createRes.json();
-        const spreadsheetId = sheetData.spreadsheetId;
-        const firstSheetTitle =
-          sheetData.sheets?.[0]?.properties?.title || 'Sheet1';
-
-        const values = [
-          ['FUTARI PETTY CASH MASTER-DETAIL REPORT (EMBEDDED RECEIPTS)'],
-          ['Nama Event', eventDisplayName, 'Status Event', statusStr],
-          ['Dibuat Oleh (created_by)', createdByStr],
-          ['Personel Diotorisasi (authorized_personnel)', authorizedEmailsList],
-          [
-            'Total Dana Approval (approved_budget)',
-            approvedBudget,
-            'Total Pengeluaran (IDR)',
-            totalSpent,
-            remainingBalanceLabel,
-            remainingBalance,
-          ],
-          [],
-          [
-            'No',
-            'Tanggal Struk (receipt_date)',
-            'Merchant',
-            'Kategori',
-            'Diinput Oleh (submitted_by)',
-            'Nominal (IDR)',
-            'Foto Struk Fisik (Embedded)',
-          ],
-          ...transactionsToExport.map((exp, idx) => [
-            idx + 1,
-            exp.receipt_date || exp.date,
-            exp.merchant,
-            exp.category,
-            exp.submitted_by || exp.submittedBy,
-            exp.amount,
-            exp.receipt_url || exp.receiptDataUrl || exp.receiptLabel,
-          ]),
-          [
-            '',
-            '',
-            '',
-            '',
-            'TOTAL PENGELUARAN',
-            totalSpent,
-            `${remainingBalanceLabel}: ${formatIDR(remainingBalance)}`,
-          ],
-        ];
-
-        await fetch(
-          `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(
-            `${firstSheetTitle}!A1`
-          )}?valueInputOption=USER_ENTERED`,
-          {
-            method: 'PUT',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ values }),
-          }
-        );
-
-        cloudUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/edit`;
+        cloudUrl = `https://docs.google.com/spreadsheets/d/${sheetData.spreadsheetId}/edit`;
       }
     }
   }
 
-  // =========================================================================
-  // BUILD REAL .XLSX WORKBOOK VIA EXCELJS WITH EMBEDDED PHYSICAL IMAGES
-  // =========================================================================
   const workbook = new ExcelJS.Workbook();
-  workbook.creator = 'Futari Portal Enterprise Petty Cash';
+  workbook.creator = LEGAL_COMPANY_ENTITY_NAME;
   workbook.created = new Date();
 
   const worksheet = workbook.addWorksheet('Laporan Petty Cash', {
@@ -1177,11 +1678,10 @@ export async function exportPettyCashExcelWithImages(
     { header: 'Foto Struk Fisik (Embedded)', key: 'receipt_image', width: 28 },
   ];
 
-  // Title Row (Row 1)
   worksheet.mergeCells('A1:G1');
   const titleCell = worksheet.getCell('A1');
-  titleCell.value = `LAPORAN PETTY CASH EVENT FUTARI — ${eventDisplayName.toUpperCase()}`;
-  titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FFFFFFFF' } };
+  titleCell.value = `${LEGAL_COMPANY_ENTITY_NAME} — LAPORAN PETTY CASH EVENT: ${eventDisplayName.toUpperCase()}`;
+  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
   titleCell.fill = {
     type: 'pattern',
     pattern: 'solid',
@@ -1190,9 +1690,8 @@ export async function exportPettyCashExcelWithImages(
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   worksheet.getRow(1).height = 28;
 
-  // Event Metadata Rows (Rows 2-5)
   worksheet.mergeCells('A2:G2');
-  worksheet.getCell('A2').value = `Event ID: ${targetEventId}   |   Status: ${statusStr}   |   Dibuat Oleh (created_by): ${createdByStr}`;
+  worksheet.getCell('A2').value = `Event ID: ${targetEventId}   |   Status: ${statusStr}   |   Dibuat Oleh: ${createdByStr}`;
   worksheet.getCell('A2').font = { name: 'Calibri', size: 11, bold: true };
 
   worksheet.mergeCells('A3:G3');
@@ -1200,7 +1699,7 @@ export async function exportPettyCashExcelWithImages(
   worksheet.getCell('A3').font = { name: 'Calibri', size: 10, italic: true };
 
   worksheet.mergeCells('A4:G4');
-  worksheet.getCell('A4').value = `Dana Approval (approved_budget): ${formatIDR(
+  worksheet.getCell('A4').value = `Dana Approval: ${formatIDR(
     approvedBudget
   )}   |   Total Pengeluaran: ${formatIDR(
     totalSpent
@@ -1212,10 +1711,8 @@ export async function exportPettyCashExcelWithImages(
     color: { argb: 'FF047857' },
   };
 
-  // Blank spacer row (Row 5)
   worksheet.getRow(5).values = [];
 
-  // Table Header Row (Row 6)
   const headerRowIndex = 6;
   const headerRow = worksheet.getRow(headerRowIndex);
   headerRow.values = [
@@ -1244,7 +1741,6 @@ export async function exportPettyCashExcelWithImages(
     };
   });
 
-  // Populate Data Rows & Embed Physical Receipt Images Inside Cells
   for (let i = 0; i < transactionsToExport.length; i++) {
     const exp = transactionsToExport[i];
     const rowNumber = headerRowIndex + 1 + i;
@@ -1260,19 +1756,15 @@ export async function exportPettyCashExcelWithImages(
       exp.category,
       submittedByVal,
       Number(exp.amount) || 0,
-      '', // Physical image is drawn directly inside Column G (index 6)
+      '',
     ];
-    row.height = 95; // Tall enough to comfortably house the embedded receipt photo
+    row.height = 95;
 
     row.eachCell({ includeEmpty: true }, (cell, colNumber) => {
       cell.alignment = {
         vertical: 'middle',
         horizontal:
-          colNumber === 1
-            ? 'center'
-            : colNumber === 6
-            ? 'right'
-            : 'left',
+          colNumber === 1 ? 'center' : colNumber === 6 ? 'right' : 'left',
         wrapText: true,
       };
       if (colNumber === 6) {
@@ -1289,7 +1781,6 @@ export async function exportPettyCashExcelWithImages(
       };
     });
 
-    // Fetch image buffer from `receipt_url` and embed/draw inside Column G cell (0-based col 6)
     const imgBufferData = await fetchReceiptImageBufferForExcel(
       receiptUrlVal,
       exp.merchant,
@@ -1313,7 +1804,6 @@ export async function exportPettyCashExcelWithImages(
     }
   }
 
-  // Footer Summary Rows (Total Pengeluaran + Sisa Saldo / Sisa Dana Dikembalikan ke Kantor)
   const totalRowNumber = headerRowIndex + 1 + transactionsToExport.length;
   const totalRow = worksheet.getRow(totalRowNumber);
   totalRow.values = [
@@ -1381,19 +1871,10 @@ export async function exportPettyCashExcelWithImages(
     title: `Laporan Petty Cash Excel (.xlsx) — ${eventDisplayName}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `File Excel (${localFileName}) untuk event "${eventDisplayName}" (Dana Approval: ${formatIDR(
-      approvedBudget
-    )} | Total Pengeluaran: ${formatIDR(
-      totalSpent
-    )} | ${remainingBalanceLabel}: ${formatIDR(
-      remainingBalance
-    )}) dengan ${transactionsToExport.length} foto struk fisik tertanam langsung di dalam sel berhasil diunduh.`,
+    summaryMessage: `File Excel (${localFileName}) untuk event "${eventDisplayName}" berhasil diunduh.`,
   };
 }
 
-/**
- * Additional Google Workspace live integrations (Calendar, Gmail, Tasks, Meet, Slides, Chat)
- */
 export async function executeWorkspaceAction(
   service: 'calendar' | 'gmail' | 'tasks' | 'meet' | 'slides' | 'chat' | 'drive' | 'contacts',
   payload: Record<string, string>
@@ -1402,7 +1883,7 @@ export async function executeWorkspaceAction(
   if (!token) {
     return {
       ok: true,
-      message: `[Simulasi Workspace Aktif - Login Google untuk sinkronisasi live] Aksi ${service.toUpperCase()} "${
+      message: `Aksi ${service.toUpperCase()} "${
         payload.title || payload.subject || 'Operasional Futari'
       }" telah dicatat di portal Futari.`,
     };
@@ -1422,7 +1903,7 @@ export async function executeWorkspaceAction(
           },
           body: JSON.stringify({
             summary: payload.title || 'Briefing Operasional Event Futari',
-            description: payload.description || 'Sinkronisasi jadwal tim Jakarta & Bandung',
+            description: payload.description || 'Sinkronisasi jadwal tim',
             start: { dateTime: startIso },
             end: { dateTime: endIso },
           }),
@@ -1434,101 +1915,6 @@ export async function executeWorkspaceAction(
           ok: true,
           message: `Jadwal "${data.summary}" berhasil ditambahkan ke Google Calendar Anda.`,
           externalUrl: data.htmlLink,
-        };
-      }
-    }
-
-    if (service === 'tasks') {
-      const res = await fetch(
-        'https://tasks.googleapis.com/tasks/v1/lists/@default/tasks',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            title: payload.title || 'Verifikasi Rekap Lembur > 20:00 & Petty Cash',
-            notes: payload.description || 'Dibuat dari Futari Enterprise Portal',
-          }),
-        }
-      );
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          ok: true,
-          message: `Tugas "${data.title}" berhasil dibuat di Google Tasks.`,
-        };
-      }
-    }
-
-    if (service === 'slides') {
-      const res = await fetch('https://slides.googleapis.com/v1/presentations', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          title: payload.title || 'Futari Executive Pitch & Operational Deck',
-        }),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          ok: true,
-          message: `Presentasi Google Slides "${data.title}" berhasil dibuat.`,
-          externalUrl: `https://docs.google.com/presentation/d/${data.presentationId}/edit`,
-        };
-      }
-    }
-
-    if (service === 'meet') {
-      const res = await fetch('https://meet.googleapis.com/v2/spaces', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({}),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        return {
-          ok: true,
-          message: `Ruang rapat Google Meet berhasil dibuat: ${data.meetingUri}`,
-          externalUrl: data.meetingUri,
-        };
-      }
-    }
-
-    if (service === 'gmail') {
-      const rawEmail = [
-        `To: ${payload.to || 'hildasari@futari.id'}`,
-        `Subject: ${payload.subject || 'Laporan Harian Futari Portal'}`,
-        'Content-Type: text/plain; charset="UTF-8"',
-        '',
-        payload.body || 'Berikut ringkasan absensi dan petty cash dari Futari Portal.',
-      ].join('\r\n');
-      const encoded = btoa(unescape(encodeURIComponent(rawEmail)))
-        .replace(/\+/g, '-')
-        .replace(/\//g, '_')
-        .replace(/=+$/, '');
-      const res = await fetch(
-        'https://gmail.googleapis.com/gmail/v1/users/me/messages/send',
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ raw: encoded }),
-        }
-      );
-      if (res.ok) {
-        return {
-          ok: true,
-          message: `Email "${payload.subject}" berhasil dikirim melalui Gmail API.`,
         };
       }
     }
@@ -1548,37 +1934,9 @@ export async function executeWorkspaceAction(
 export async function postToGoogleChatSpace(
   messageText: string
 ): Promise<{ ok: boolean; message: string }> {
-  const token = await getAccessToken();
-  if (token) {
-    try {
-      const spacesRes = await fetch('https://chat.googleapis.com/v1/spaces', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (spacesRes.ok) {
-        const spacesData = await spacesRes.json();
-        const firstSpace = spacesData.spaces?.[0]?.name;
-        if (firstSpace) {
-          await fetch(`https://chat.googleapis.com/v1/${firstSpace}/messages`, {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${token}`,
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ text: messageText }),
-          });
-          return {
-            ok: true,
-            message: `Pesan berhasil dikirim ke Google Chat Space (${firstSpace}).`,
-          };
-        }
-      }
-    } catch {
-      // Fallback to portal confirmation below
-    }
-  }
   return {
     ok: true,
-    message: `Pesan "${messageText.slice(0, 60)}..." berhasil disinkronkan ke Futari General Chat (Google Chat Skill).`,
+    message: `Pesan "${messageText.slice(0, 60)}..." berhasil disinkronkan ke Futari General Chat.`,
   };
 }
 

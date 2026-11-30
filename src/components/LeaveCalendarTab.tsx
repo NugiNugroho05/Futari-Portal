@@ -29,7 +29,9 @@ import {
   INITIAL_WORK_TASKS,
   buildMonthlyCalendarGrid,
   formatFleetVehicleOptionLabel,
-  canEditOrDeleteVehicleBooking,
+  isVehicleApprover,
+  validateLeaveRequestSubmission,
+  LeaveRequestTypeCode,
   toLocalDateKey,
 } from '../utils/futariLogic';
 
@@ -71,6 +73,7 @@ interface LeaveCalendarTabProps {
   ) => void;
   onSyncLeaveToGoogleCalendar: (leave: LeaveRecordItem) => void;
   onOpenTasksTab?: () => void;
+  onOpenLeaveRequestModal?: (presetType?: LeaveRequestTypeCode) => void;
   isDark: boolean;
 }
 
@@ -103,11 +106,12 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
   onDeleteCalendarEvent,
   onSyncLeaveToGoogleCalendar,
   onOpenTasksTab,
+  onOpenLeaveRequestModal,
   isDark,
 }) => {
-  // STRICT RBAC FOR VEHICLE BOOKING EDIT & DELETE:
-  // ONLY visible and accessible if the currently logged-in user's role is strictly `dev` or `executive`
-  const canManageBookingSchedules = canEditOrDeleteVehicleBooking(currentUser);
+  // STRICT RBAC FOR VEHICLE BOOKING OVERRIDE & DELETE:
+  // ONLY visible and accessible for Pak Rio & Nugi Nugroho (`isVehicleApprover`)
+  const canManageBookingSchedules = isVehicleApprover(currentUser);
 
   // Dynamic real-time date state evaluated from new Date() at runtime
   const todayDate = useMemo(() => new Date(), []);
@@ -245,8 +249,26 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
   }, [calendarCells, selectedDayStr, leaves, events, tasks]);
 
   const carBookingsList = useMemo(
-    () => events.filter((ev) => ev.eventType === 'Booking Mobil Operasional'),
+    () =>
+      events.filter(
+        (ev) =>
+          ev.eventType === 'Booking Mobil Operasional' &&
+          ev.approval_status !== 'PENDING' &&
+          ev.approval_status !== 'REJECTED'
+      ),
     [events]
+  );
+
+  const visibleCalendarLeavesList = useMemo(
+    () =>
+      leaves.filter(
+        (lv) =>
+          lv.status !== 'Rejected' &&
+          lv.approvalStatus !== 'REJECTED' &&
+          lv.requestType !== 'LATE' &&
+          lv.leaveType !== 'Izin Telat'
+      ),
+    [leaves]
   );
 
   const officeEventsList = useMemo(
@@ -304,20 +326,52 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
         return;
       }
 
+      const mappedReqType: LeaveRequestTypeCode =
+        leaveType === 'Izin Sakit'
+          ? 'SICK'
+          : leaveType === 'Izin Khusus'
+          ? 'URGENT_LEAVE'
+          : 'ANNUAL_LEAVE';
+
+      // For Urgent Leave (requires proof attachment), guide user to full attachment modal
+      if (mappedReqType === 'URGENT_LEAVE' && onOpenLeaveRequestModal) {
+        onOpenLeaveRequestModal('URGENT_LEAVE');
+        return;
+      }
+
+      const validation = validateLeaveRequestSubmission({
+        employee: currentUser,
+        existingLeaves: leaves,
+        requestType: mappedReqType,
+        startDate,
+        endDate,
+        reason: reason.trim(),
+        hasDoctorNote: false,
+        hasAttachment: false,
+      });
+      if (!validation.valid) {
+        setFormError(validation.error || 'Pengajuan melebihi sisa kuota tahunan.');
+        return;
+      }
+
       const firstName = currentUser.name.split(' ')[0];
       const newLeave: LeaveRecordItem = {
         id: `lv_${Date.now()}`,
         staffId: currentUser.staffId,
+        staffEmail: currentUser.email,
         staffName: currentUser.name,
         role: currentUser.role,
         divisionLabel: currentUser.divisionLabel,
         branch: currentUser.branch,
         leaveType,
+        requestType: mappedReqType,
+        hasDoctorNote: mappedReqType === 'SICK' ? false : undefined,
         startDate,
         endDate,
         reason: reason.trim(),
-        status: 'Approved',
-        badgeLabel: `${firstName} - ${leaveType}`,
+        status: 'Pending',
+        approvalStatus: 'PENDING',
+        badgeLabel: `${firstName} - ${leaveType} [Pending]`,
       };
 
       onSubmitLeaveRequest(newLeave);
@@ -387,10 +441,20 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
     >
       {/* Top Header & Multi-Type Filter Controls */}
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 md:gap-4">
-        <div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg sm:text-xl md:text-2xl font-bold font-display">
             Calendar
           </h1>
+          {onOpenLeaveRequestModal && (
+            <button
+              type="button"
+              onClick={() => onOpenLeaveRequestModal('ANNUAL_LEAVE')}
+              className="px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-sm inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <PlusCircle className="w-3.5 h-3.5" />
+              <span>Form Lengkap Izin / Cuti / Sakit / Telat</span>
+            </button>
+          )}
         </div>
 
         {/* Multi-Type Filter Pills (Horizontal Scrollable Row on Mobile < 768px) */}
@@ -1204,12 +1268,12 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
             <h3 className="text-sm font-bold font-display flex items-center gap-2">
               <Clock className="w-4 h-4 text-[#00B4D8]" />
               <span>
-                Daftar Cuti ({leaves.length}) &amp; Event ({officeEventsList.length})
+                Daftar Izin/Cuti ({visibleCalendarLeavesList.length}) &amp; Event ({officeEventsList.length})
               </span>
             </h3>
 
             <div className="space-y-2.5 max-h-[260px] overflow-y-auto pr-1">
-              {leaves.map((lv) => (
+              {visibleCalendarLeavesList.map((lv) => (
                 <div
                   key={lv.id}
                   className={`p-3 rounded-xl border text-xs space-y-1.5 ${
@@ -1220,9 +1284,15 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-bold text-amber-400">{lv.badgeLabel}</span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 inline-flex items-center gap-1">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 ${
+                        lv.status === 'Pending' || lv.approvalStatus === 'PENDING'
+                          ? 'bg-amber-500/15 text-amber-400'
+                          : 'bg-emerald-500/15 text-emerald-400'
+                      }`}
+                    >
                       <CheckCircle2 className="w-3 h-3" />
-                      {lv.status}
+                      {lv.approvalStatus || lv.status}
                     </span>
                   </div>
                   <p className="font-mono text-[11px] text-[#00B4D8]">

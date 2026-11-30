@@ -1,0 +1,1182 @@
+import React, { useState, useMemo, useRef } from 'react';
+import {
+  Calendar,
+  FileCheck2,
+  Stethoscope,
+  AlertCircle,
+  Clock,
+  PlusCircle,
+  UploadCloud,
+  CheckCircle2,
+  XCircle,
+  X,
+  ExternalLink,
+  ShieldCheck,
+  RefreshCw,
+  Eye,
+} from 'lucide-react';
+import {
+  StaffMemberRecord,
+  LeaveRecordItem,
+  LeaveRequestTypeCode,
+  LeaveRequestApprovalStatus,
+  calculateEmployeeLeaveQuota,
+  calculateLeaveUsageForPayrollPeriod,
+  getActivePayrollCycle,
+  validateLeaveRequestSubmission,
+  countInclusiveLeaveDays,
+  doesLeaveBelongToEmployee,
+  formatLeaveBadgeTitle,
+  canApproveLeaveRequests,
+  getLeaveApproverRole,
+  toJakartaDateKey,
+} from '../utils/futariLogic';
+import { uploadPortalAttachment } from '../utils/portalStorage';
+
+export interface LeaveSubmissionPayload {
+  requestType: LeaveRequestTypeCode;
+  startDate: string;
+  endDate: string;
+  estimatedArrivalTime?: string | null;
+  hasDoctorNote?: boolean;
+  reason: string;
+  attachmentUrl?: string | null;
+}
+
+interface LeaveQuotaSummaryWidgetProps {
+  employee: StaffMemberRecord;
+  leaves: LeaveRecordItem[];
+  onOpenRequestModal: (presetType?: LeaveRequestTypeCode) => void;
+  isDark: boolean;
+  compact?: boolean;
+  periodRange?: { startDate: string; endDate: string };
+}
+
+export const LeaveQuotaSummaryWidget: React.FC<LeaveQuotaSummaryWidgetProps> = ({
+  employee,
+  leaves,
+  onOpenRequestModal,
+  isDark,
+  periodRange,
+}) => {
+  const currentYear = new Date().getFullYear();
+  const quota = useMemo(
+    () => calculateEmployeeLeaveQuota(leaves, employee, currentYear),
+    [leaves, employee, currentYear]
+  );
+
+  const activeCycle = useMemo(
+    () =>
+      periodRange && periodRange.startDate && periodRange.endDate
+        ? periodRange
+        : getActivePayrollCycle(new Date()),
+    [periodRange]
+  );
+
+  const periodUsage = useMemo(
+    () => calculateLeaveUsageForPayrollPeriod(leaves, employee, activeCycle),
+    [leaves, employee, activeCycle]
+  );
+
+  const resetShortBadge = `Reset 1 Jan ${quota.year + 1}`;
+  const resetAutoSubtext = `Reset otomatis 1 Jan ${quota.year + 1}`;
+
+  const surfaceCard = isDark
+    ? 'bg-slate-900/65 backdrop-blur-md border border-slate-700/50 text-slate-100 shadow-lg'
+    : 'bg-white/80 backdrop-blur-md border border-slate-200/80 text-slate-900 shadow-md';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+
+  return (
+    <div
+      data-testid="leave-quota-summary-widget"
+      className={`p-3.5 md:p-5 rounded-2xl ${surfaceCard}`}
+    >
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-3.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <span className="text-xs md:text-sm font-bold font-display flex items-center gap-1.5">
+            <Calendar className="w-4 h-4 text-[#00B4D8] shrink-0" />
+            <span>Ringkasan Cuti &amp; Izin</span>
+          </span>
+          <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 whitespace-nowrap">
+            {resetShortBadge}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="open-leave-request-modal-btn"
+            onClick={() => onOpenRequestModal('ANNUAL_LEAVE')}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-sm inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+          >
+            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
+            <span>Ajukan Izin / Cuti / Sakit / Telat</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3 items-stretch">
+        {/* 1. Sisa Cuti Tahunan */}
+        <div
+          data-testid="quota-card-annual-leave"
+          className={`h-full p-3.5 rounded-xl border flex flex-col justify-between min-w-0 ${
+            isDark
+              ? 'bg-slate-950/70 border-slate-800'
+              : 'bg-sky-50/60 border-sky-200/70'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+              Sisa Cuti Tahunan
+            </span>
+            {quota.annualPendingDays > 0 ? (
+              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-400 shrink-0">
+                {quota.annualPendingDays} hr Pending
+              </span>
+            ) : (
+              <Calendar className="w-3.5 h-3.5 text-[#00B4D8] shrink-0" />
+            )}
+          </div>
+          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-[#00B4D8] mt-1.5 leading-tight">
+            {quota.annualRemainingDays} / {quota.annualQuotaTotal} Hari
+          </p>
+          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate ${mutedText}`}>
+            {resetAutoSubtext}
+          </p>
+        </div>
+
+        {/* 2. Jatah Sakit */}
+        <div
+          data-testid="quota-card-sick-leave"
+          className={`h-full p-3.5 rounded-xl border flex flex-col justify-between min-w-0 ${
+            isDark
+              ? 'bg-slate-950/70 border-slate-800'
+              : 'bg-emerald-50/60 border-emerald-200/70'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+              Jatah Sakit
+            </span>
+            <Stethoscope className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          </div>
+          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-emerald-400 mt-1.5 leading-tight">
+            {quota.sickWithoutLetterRemainingDays} / {quota.sickWithoutLetterTotal} Hari
+          </p>
+          <p
+            title="Tanpa surat dokter (Unlimited dgn surat dokter)"
+            className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate ${mutedText}`}
+          >
+            Tanpa surat dokter (Unlimited dgn surat dokter)
+          </p>
+        </div>
+
+        {/* 3. Izin Urgent / Khusus (Active Payroll Cycle Usage) */}
+        <button
+          type="button"
+          data-testid="quota-card-urgent-leave"
+          onClick={() => onOpenRequestModal('URGENT_LEAVE')}
+          className={`h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+            isDark
+              ? 'bg-slate-950/70 border-slate-800 hover:border-purple-500/50'
+              : 'bg-purple-50/50 border-purple-200/70 hover:border-purple-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+              Izin Urgent / Khusus
+            </span>
+            <AlertCircle className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+          </div>
+          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-purple-400 mt-1.5 leading-tight">
+            {periodUsage.urgentDays} Hari
+          </p>
+          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
+            Periode ini · Non-potong cuti
+          </p>
+        </button>
+
+        {/* 4. Izin Datang Telat (Active Payroll Cycle Usage) */}
+        <button
+          type="button"
+          data-testid="quota-card-late-excuse"
+          onClick={() => onOpenRequestModal('LATE')}
+          className={`h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+            isDark
+              ? 'bg-slate-950/70 border-slate-800 hover:border-amber-500/50'
+              : 'bg-amber-50/50 border-amber-200/70 hover:border-amber-400'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 w-full">
+            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+              Izin Datang Telat
+            </span>
+            <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          </div>
+          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-amber-400 mt-1.5 leading-tight">
+            {periodUsage.lateCount} Kali
+          </p>
+          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
+            Periode ini · Wajib bukti WA
+          </p>
+        </button>
+      </div>
+    </div>
+  );
+};
+
+interface LeaveRequestModalProps {
+  isOpen: boolean;
+  initialType?: LeaveRequestTypeCode;
+  onClose: () => void;
+  currentUser: StaffMemberRecord;
+  leaves: LeaveRecordItem[];
+  onSubmitRequest: (payload: LeaveSubmissionPayload) => Promise<void>;
+  isDark: boolean;
+}
+
+export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
+  isOpen,
+  initialType = 'ANNUAL_LEAVE',
+  onClose,
+  currentUser,
+  leaves,
+  onSubmitRequest,
+  isDark,
+}) => {
+  const todayStr = useMemo(() => toJakartaDateKey(new Date()), []);
+  const [requestType, setRequestType] =
+    useState<LeaveRequestTypeCode>(initialType);
+  const [startDate, setStartDate] = useState<string>(todayStr);
+  const [endDate, setEndDate] = useState<string>(todayStr);
+  const [hasDoctorNote, setHasDoctorNote] = useState<boolean>(false);
+  const [estimatedArrivalTime, setEstimatedArrivalTime] =
+    useState<string>('11:00');
+  const [reason, setReason] = useState<string>('');
+  const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
+  const [attachmentPreviewUrl, setAttachmentPreviewUrl] = useState<string>('');
+  const [errorMsg, setErrorMsg] = useState<string>('');
+  const [successMsg, setSuccessMsg] = useState<string>('');
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (isOpen && initialType) {
+      setRequestType(initialType);
+      setErrorMsg('');
+      setSuccessMsg('');
+    }
+  }, [isOpen, initialType]);
+
+  const currentYear = Number((startDate || todayStr).slice(0, 4)) || new Date().getFullYear();
+  const quota = useMemo(
+    () => calculateEmployeeLeaveQuota(leaves, currentUser, currentYear),
+    [leaves, currentUser, currentYear]
+  );
+
+  const myRequests = useMemo(
+    () =>
+      leaves
+        .filter((lv) => doesLeaveBelongToEmployee(lv, currentUser))
+        .sort((a, b) => (b.startDate || '').localeCompare(a.startDate || '')),
+    [leaves, currentUser]
+  );
+
+  if (!isOpen) return null;
+
+  const requestedDays =
+    requestType === 'LATE' ? 1 : countInclusiveLeaveDays(startDate, endDate);
+
+  const isAttachmentRequired =
+    requestType === 'LATE' ||
+    requestType === 'URGENT_LEAVE' ||
+    (requestType === 'SICK' && hasDoctorNote);
+
+  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0] || null;
+    setAttachmentFile(f);
+    setErrorMsg('');
+    if (f) {
+      setAttachmentPreviewUrl(URL.createObjectURL(f));
+    } else {
+      setAttachmentPreviewUrl('');
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setSuccessMsg('');
+
+    const effectiveEndDate = requestType === 'LATE' ? startDate : endDate;
+    const validation = validateLeaveRequestSubmission({
+      employee: currentUser,
+      existingLeaves: leaves,
+      requestType,
+      startDate,
+      endDate: effectiveEndDate,
+      reason,
+      hasDoctorNote: requestType === 'SICK' ? hasDoctorNote : undefined,
+      estimatedArrivalTime:
+        requestType === 'LATE' ? estimatedArrivalTime : undefined,
+      hasAttachment: Boolean(attachmentFile),
+    });
+
+    if (!validation.valid) {
+      setErrorMsg(validation.error || 'Data pengajuan belum valid.');
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      let uploadedUrl: string | null = null;
+      if (attachmentFile) {
+        uploadedUrl = await uploadPortalAttachment(
+          attachmentFile,
+          'leave-attachments',
+          `${currentUser.name}_${requestType}`
+        );
+      }
+
+      await onSubmitRequest({
+        requestType,
+        startDate,
+        endDate: effectiveEndDate,
+        estimatedArrivalTime:
+          requestType === 'LATE' ? estimatedArrivalTime : null,
+        hasDoctorNote: requestType === 'SICK' ? hasDoctorNote : undefined,
+        reason: reason.trim(),
+        attachmentUrl: uploadedUrl,
+      });
+
+      setReason('');
+      setAttachmentFile(null);
+      setAttachmentPreviewUrl('');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      setSuccessMsg(
+        requestType === 'LATE'
+          ? 'Pengajuan Izin Datang Telat tersimpan (PENDING). Tetap lakukan Photo Check-In saat tiba di kantor — sistem otomatis mencatat status "Izin Telat" (bukan Telat).'
+          : 'Pengajuan berhasil dikirim ke Finance & Ibu Hilda (status: PENDING). Perlindungan rekap absensi langsung aktif.'
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Gagal mengirim pengajuan izin/cuti.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const surfaceBg = isDark
+    ? 'bg-slate-900 border-slate-700 text-slate-100'
+    : 'bg-white border-slate-200 text-slate-900';
+  const inputCls = isDark
+    ? 'bg-slate-950 border-slate-700 text-white'
+    : 'bg-white border-slate-300 text-slate-900';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-testid="leave-request-modal"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto"
+    >
+      <div
+        className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-4 sm:p-6 space-y-4 ${surfaceBg}`}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-slate-700/40 pb-3">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold font-display flex items-center gap-2">
+              <FileCheck2 className="w-5 h-5 text-[#00B4D8] shrink-0" />
+              <span>Form Pengajuan Cuti, Sakit, Izin Urgent &amp; Izin Telat</span>
+            </h2>
+            <p className={`text-xs mt-0.5 ${mutedText}`}>
+              Sisa Cuti Tahunan ({currentYear}):{' '}
+              <strong className="text-[#00B4D8] font-mono">
+                {quota.annualRemainingDays}/{quota.annualQuotaTotal} Hari
+              </strong>{' '}
+              · Sisa Sakit Tanpa Surat:{' '}
+              <strong className="text-emerald-400 font-mono">
+                {quota.sickWithoutLetterRemainingDays}/{quota.sickWithoutLetterTotal} Hari
+              </strong>
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {/* 1. Request Type Selector */}
+          <div>
+            <label className="block text-xs font-semibold mb-1.5">
+              Pilih Tipe Pengajuan
+            </label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {(
+                [
+                  {
+                    code: 'ANNUAL_LEAVE',
+                    title: 'Cuti Tahunan',
+                    sub: `${quota.annualRemainingDays}/12 Hari`,
+                  },
+                  {
+                    code: 'SICK',
+                    title: 'Izin Sakit',
+                    sub: 'Non-Potong Cuti',
+                  },
+                  {
+                    code: 'URGENT_LEAVE',
+                    title: 'Izin Urgent',
+                    sub: 'Non-Potong Cuti',
+                  },
+                  {
+                    code: 'LATE',
+                    title: 'Izin Telat',
+                    sub: 'Bukti WA + Jam Tiba',
+                  },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.code}
+                  type="button"
+                  data-testid={`leave-type-pill-${opt.code}`}
+                  onClick={() => {
+                    setRequestType(opt.code);
+                    setErrorMsg('');
+                  }}
+                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                    requestType === opt.code
+                      ? 'bg-[#0277BD] text-white border-[#00B4D8] shadow-sm'
+                      : isDark
+                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                  }`}
+                >
+                  <p className="text-xs font-bold leading-tight">{opt.title}</p>
+                  <p
+                    className={`text-[10px] font-mono mt-0.5 ${
+                      requestType === opt.code ? 'text-sky-100' : mutedText
+                    }`}
+                  >
+                    {opt.sub}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* 2. Sick Leave Mode Radio/Checkbox */}
+          {requestType === 'SICK' && (
+            <div
+              data-testid="sick-leave-doctor-note-selector"
+              className={`p-3.5 rounded-xl border space-y-2 ${
+                isDark
+                  ? 'bg-slate-950/80 border-emerald-500/30'
+                  : 'bg-emerald-50/70 border-emerald-200'
+              }`}
+            >
+              <p className="text-xs font-bold text-emerald-400">
+                Opsi Keterangan Izin Sakit (Tidak Memotong Cuti Tahunan 12 Hari):
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <label
+                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
+                    !hasDoctorNote
+                      ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
+                      : isDark
+                      ? 'border-slate-800 bg-slate-900/60'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="sickDoctorMode"
+                    checked={!hasDoctorNote}
+                    onChange={() => setHasDoctorNote(false)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Sakit tanpa surat dokter (menggunakan jatah{' '}
+                    <strong>
+                      {quota.sickWithoutLetterRemainingDays}/3 hari/tahun
+                    </strong>
+                    )
+                  </span>
+                </label>
+
+                <label
+                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
+                    hasDoctorNote
+                      ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
+                      : isDark
+                      ? 'border-slate-800 bg-slate-900/60'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="sickDoctorMode"
+                    checked={hasDoctorNote}
+                    onChange={() => setHasDoctorNote(true)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Melampirkan Surat Dokter (durasi mengikuti surat dokter ·{' '}
+                    <strong>Unlimited</strong>)
+                  </span>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* 3. Late Arrival Notice + Estimated Arrival Time */}
+          {requestType === 'LATE' && (
+            <div
+              className={`p-3.5 rounded-xl border space-y-2.5 ${
+                isDark
+                  ? 'bg-amber-500/10 border-amber-500/30'
+                  : 'bg-amber-50 border-amber-200'
+              }`}
+            >
+              <p className="text-xs text-amber-400 font-semibold leading-relaxed">
+                Catatan Penting: Anda <strong>tetap wajib melakukan Photo Check-In (selfie + GPS)</strong> saat tiba di kantor. Selama pengajuan Izin Telat berstatus PENDING / APPROVED, absensi otomatis tercatat <strong>&ldquo;Izin Telat&rdquo;</strong> (tidak terhitung menit Telat).
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Tanggal Izin Telat
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={startDate}
+                    onChange={(e) => {
+                      setStartDate(e.target.value);
+                      setEndDate(e.target.value);
+                    }}
+                    className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Estimasi Jam Tiba (WIB) *
+                  </label>
+                  <input
+                    type="time"
+                    required
+                    data-testid="late-estimated-arrival-input"
+                    value={estimatedArrivalTime}
+                    onChange={(e) => setEstimatedArrivalTime(e.target.value)}
+                    className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* 4. Date Range for Multi-day Leave/Sick/Urgent */}
+          {requestType !== 'LATE' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Tanggal Mulai
+                </label>
+                <input
+                  type="date"
+                  required
+                  value={startDate}
+                  onChange={(e) => {
+                    setStartDate(e.target.value);
+                    if (endDate < e.target.value) setEndDate(e.target.value);
+                  }}
+                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium mb-1">
+                  Tanggal Selesai ({requestedDays} Hari)
+                </label>
+                <input
+                  type="date"
+                  required
+                  min={startDate}
+                  value={endDate}
+                  onChange={(e) => setEndDate(e.target.value)}
+                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* 5. Reason */}
+          <div>
+            <label className="block text-xs font-medium mb-1">
+              Alasan Pengajuan &amp; Keterangan Handover *
+            </label>
+            <textarea
+              rows={2}
+              required
+              data-testid="leave-reason-textarea"
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={
+                requestType === 'LATE'
+                  ? 'Contoh: Kereta gangguan sinyal / ban bocor, sudah izin ke grup WA tim...'
+                  : 'Jelaskan alasan pengajuan dan personel backup tugas...'
+              }
+              className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
+            />
+          </div>
+
+          {/* 6. Attachment Upload (`portal-attachments/leave-attachments/`) */}
+          <div>
+            <label className="block text-xs font-medium mb-1">
+              {requestType === 'LATE'
+                ? 'Upload Screenshot Bukti Izin WhatsApp (Wajib) *'
+                : requestType === 'SICK' && hasDoctorNote
+                ? 'Upload Foto / Scan Surat Dokter (Wajib) *'
+                : requestType === 'URGENT_LEAVE'
+                ? 'Upload Bukti Lampiran Izin Urgent (Wajib) *'
+                : 'Lampiran Dokumen Pendukung (Opsional)'}
+            </label>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*,.pdf"
+              onChange={handleFileSelect}
+              className="hidden"
+            />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                data-testid="leave-upload-attachment-btn"
+                onClick={() => fileInputRef.current?.click()}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 cursor-pointer ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-[#00B4D8] hover:border-[#00B4D8]'
+                    : 'bg-slate-50 border-slate-300 text-[#0277BD] hover:border-[#0277BD]'
+                }`}
+              >
+                <UploadCloud className="w-4 h-4 shrink-0" />
+                <span>
+                  {attachmentFile ? 'Ganti File Lampiran' : 'Pilih Foto / Dokumen'}
+                </span>
+              </button>
+              {attachmentFile && (
+                <span className="text-xs font-mono text-emerald-400 truncate max-w-[240px]">
+                  {attachmentFile.name}
+                </span>
+              )}
+              {isAttachmentRequired && !attachmentFile && (
+                <span className="text-[11px] text-amber-400">
+                  * Wajib dilampirkan
+                </span>
+              )}
+            </div>
+            {attachmentPreviewUrl && (
+              <div className="mt-2">
+                <img
+                  src={attachmentPreviewUrl}
+                  alt="Preview Lampiran"
+                  className="max-h-36 rounded-lg border border-slate-700 object-contain"
+                />
+              </div>
+            )}
+          </div>
+
+          {errorMsg && (
+            <div
+              data-testid="leave-modal-error"
+              className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 flex items-start gap-2"
+            >
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          {successMsg && (
+            <div
+              data-testid="leave-modal-success"
+              className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 flex items-start gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-700/40">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+            >
+              Tutup
+            </button>
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              data-testid="submit-leave-request-btn"
+              className="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-2 shadow-md cursor-pointer"
+            >
+              {isSubmitting ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Mengirim Pengajuan...</span>
+                </>
+              ) : (
+                <>
+                  <FileCheck2 className="w-3.5 h-3.5" />
+                  <span>Kirim Pengajuan</span>
+                </>
+              )}
+            </button>
+          </div>
+        </form>
+
+        {/* Employee Personal Submission History */}
+        {myRequests.length > 0 && (
+          <div className="pt-3 border-t border-slate-700/40 space-y-2">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-[#00B4D8]">
+              Riwayat Pengajuan Saya ({myRequests.length})
+            </h3>
+            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
+              {myRequests.map((req) => {
+                const st: LeaveRequestApprovalStatus =
+                  req.approvalStatus ||
+                  (req.status === 'Rejected'
+                    ? 'REJECTED'
+                    : req.status === 'Pending'
+                    ? 'PENDING'
+                    : 'APPROVED');
+                return (
+                  <div
+                    key={req.id}
+                    className={`p-2.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
+                      isDark
+                        ? 'bg-slate-950/70 border-slate-800'
+                        : 'bg-slate-50 border-slate-200'
+                    }`}
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-bold">
+                          {formatLeaveBadgeTitle(
+                            req.requestType || 'ANNUAL_LEAVE',
+                            req.hasDoctorNote
+                          )}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#00B4D8]">
+                          {req.startDate}
+                          {req.endDate && req.endDate !== req.startDate
+                            ? ` s/d ${req.endDate}`
+                            : ''}
+                          {req.estimatedArrivalTime
+                            ? ` · Est. ${req.estimatedArrivalTime} WIB`
+                            : ''}
+                        </span>
+                      </div>
+                      <p className={`text-[11px] break-words ${mutedText}`}>
+                        {req.reason}
+                      </p>
+                      {req.reviewNote && (
+                        <p className="text-[11px] text-amber-400">
+                          Catatan Reviewer ({req.reviewedBy || 'Approver'}):{' '}
+                          {req.reviewNote}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {req.attachmentUrl && (
+                        <a
+                          href={req.attachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2 py-1 rounded text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] inline-flex items-center gap-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>Bukti</span>
+                        </a>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                          st === 'APPROVED'
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : st === 'REJECTED'
+                            ? 'bg-rose-500/20 text-rose-400'
+                            : 'bg-amber-500/20 text-amber-400'
+                        }`}
+                      >
+                        {st}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface LeaveApprovalPanelProps {
+  currentUser: StaffMemberRecord;
+  staffList: StaffMemberRecord[];
+  leaves: LeaveRecordItem[];
+  onReviewLeaveRequest: (
+    leaveId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => Promise<void>;
+  isDark: boolean;
+}
+
+export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
+  currentUser,
+  staffList,
+  leaves,
+  onReviewLeaveRequest,
+  isDark,
+}) => {
+  const canApprove = canApproveLeaveRequests(currentUser);
+  const approverTier = getLeaveApproverRole(currentUser);
+  const [statusFilter, setStatusFilter] = useState<
+    'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'
+  >('PENDING');
+  const [noteByRequestId, setNoteByRequestId] = useState<Record<string, string>>(
+    {}
+  );
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [previewAttachmentUrl, setPreviewAttachmentUrl] = useState<
+    string | null
+  >(null);
+
+  if (!canApprove) return null;
+
+  const normalizedRequests = leaves.map((lv) => {
+    const st: LeaveRequestApprovalStatus =
+      lv.approvalStatus ||
+      (lv.status === 'Rejected'
+        ? 'REJECTED'
+        : lv.status === 'Pending'
+        ? 'PENDING'
+        : 'APPROVED');
+    return { ...lv, resolvedStatus: st };
+  });
+
+  const pendingCount = normalizedRequests.filter(
+    (r) => r.resolvedStatus === 'PENDING'
+  ).length;
+
+  const filteredRequests = normalizedRequests.filter((r) =>
+    statusFilter === 'ALL' ? true : r.resolvedStatus === statusFilter
+  );
+
+  const surfaceCard = isDark
+    ? 'bg-slate-900/70 backdrop-blur-md border border-amber-500/35 text-slate-100 shadow-xl'
+    : 'bg-white/90 backdrop-blur-md border border-amber-300 text-slate-900 shadow-lg';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+
+  const handleDecision = async (
+    reqId: string,
+    decision: 'APPROVED' | 'REJECTED'
+  ) => {
+    setProcessingId(reqId);
+    try {
+      await onReviewLeaveRequest(
+        reqId,
+        decision,
+        (noteByRequestId[reqId] || '').trim() || undefined
+      );
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  return (
+    <section
+      data-testid="finance-exec-leave-approval-panel"
+      className={`p-4 sm:p-6 rounded-2xl ${surfaceCard} space-y-4`}
+    >
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-700/40 pb-3">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>
+                APPROVAL IZIN ·{' '}
+                {approverTier === 'FINANCE'
+                  ? 'DIVISI FINANCE'
+                  : 'EXECUTIVE (IBU HILDA)'}
+              </span>
+            </span>
+            {pendingCount > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500 text-white">
+                {pendingCount} Menunggu Review
+              </span>
+            )}
+          </div>
+          <h2 className="text-base sm:text-lg font-bold font-display mt-1">
+            Panel Approval Pengajuan Cuti, Sakit, Izin Urgent &amp; Izin Telat
+          </h2>
+          <p className={`text-xs ${mutedText}`}>
+            Verifikasi bukti lampiran (Screenshot WA / Surat Dokter) serta sisa kuota tahunan pemohon.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { key: 'PENDING', label: `Pending (${pendingCount})` },
+              { key: 'APPROVED', label: 'Approved' },
+              { key: 'REJECTED', label: 'Rejected' },
+              { key: 'ALL', label: 'Semua' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              onClick={() => setStatusFilter(tab.key)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                statusFilter === tab.key
+                  ? 'bg-[#0277BD] text-white border-[#00B4D8]'
+                  : isDark
+                  ? 'bg-slate-950 border-slate-800 text-slate-300'
+                  : 'bg-slate-100 border-slate-200 text-slate-700'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {filteredRequests.length === 0 ? (
+        <div
+          className={`p-6 rounded-xl border border-dashed text-center text-xs ${
+            isDark
+              ? 'border-slate-800 bg-slate-950/40 text-slate-400'
+              : 'border-slate-300 bg-slate-50 text-slate-600'
+          }`}
+        >
+          Tidak ada pengajuan izin pada filter <strong>{statusFilter}</strong>.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filteredRequests.map((req) => {
+            const matchedMember =
+              staffList.find(
+                (s) =>
+                  s.staffId === req.staffId ||
+                  (req.staffEmail &&
+                    s.email.toLowerCase() === req.staffEmail.toLowerCase()) ||
+                  s.name.toLowerCase() === req.staffName.toLowerCase()
+              ) || {
+                staffId: req.staffId,
+                name: req.staffName,
+                email: req.staffEmail || '',
+              };
+            const reqYear =
+              Number((req.startDate || '').slice(0, 4)) ||
+              new Date().getFullYear();
+            const empQuota = calculateEmployeeLeaveQuota(
+              leaves,
+              matchedMember,
+              reqYear
+            );
+            const days =
+              req.requestType === 'LATE'
+                ? 1
+                : countInclusiveLeaveDays(req.startDate, req.endDate);
+
+            return (
+              <div
+                key={req.id}
+                data-testid={`leave-approval-card-${req.id}`}
+                className={`p-4 rounded-xl border text-xs space-y-3 ${
+                  isDark
+                    ? 'bg-slate-950/75 border-slate-800'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-3">
+                  <div className="space-y-1.5 min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-bold">{req.staffName}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+                        {formatLeaveBadgeTitle(
+                          req.requestType || 'ANNUAL_LEAVE',
+                          req.hasDoctorNote
+                        )}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                          req.resolvedStatus === 'APPROVED'
+                            ? 'bg-emerald-500/20 text-emerald-400'
+                            : req.resolvedStatus === 'REJECTED'
+                            ? 'bg-rose-500/20 text-rose-400'
+                            : 'bg-amber-500/20 text-amber-400'
+                        }`}
+                      >
+                        {req.resolvedStatus}
+                      </span>
+                    </div>
+
+                    <p className="font-mono text-[#00B4D8]">
+                      Tanggal: <strong>{req.startDate}</strong>
+                      {req.endDate && req.endDate !== req.startDate
+                        ? ` s/d ${req.endDate} (${days} hari)`
+                        : req.requestType === 'LATE'
+                        ? ` · Est. Tiba: ${req.estimatedArrivalTime || '-'} WIB`
+                        : ` (${days} hari)`}
+                    </p>
+
+                    <p className="leading-relaxed break-words">
+                      <span className={mutedText}>Alasan: </span>
+                      <strong>{req.reason}</strong>
+                    </p>
+
+                    {/* Quota Indicator Pills for Reviewer */}
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <span className="px-2 py-0.5 rounded bg-sky-500/10 border border-sky-500/30 text-[10px] font-mono text-sky-300">
+                        Sisa Cuti {reqYear}: {empQuota.annualRemainingDays}/12 hr
+                      </span>
+                      <span className="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-[10px] font-mono text-emerald-300">
+                        Sisa Sakit (Tanpa Surat):{' '}
+                        {empQuota.sickWithoutLetterRemainingDays}/3 hr
+                      </span>
+                      {req.approvedByFinance && (
+                        <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-[10px] text-emerald-300">
+                          Finance: {req.approvedByFinance}
+                        </span>
+                      )}
+                      {req.approvedByExec && (
+                        <span className="px-2 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300">
+                          Exec: {req.approvedByExec}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Attachment Preview Thumbnail */}
+                  {req.attachmentUrl && (
+                    <div className="flex items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPreviewAttachmentUrl(req.attachmentUrl || null)
+                        }
+                        className="group relative rounded-xl overflow-hidden border border-slate-700 bg-slate-900 w-28 h-20 flex items-center justify-center cursor-pointer"
+                      >
+                        <img
+                          src={req.attachmentUrl}
+                          alt="Lampiran Bukti"
+                          className="w-full h-full object-cover group-hover:opacity-80 transition-opacity"
+                        />
+                        <span className="absolute inset-0 bg-slate-950/55 opacity-0 group-hover:opacity-100 flex items-center justify-center text-[10px] font-bold text-white gap-1 transition-opacity">
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>Perbesar</span>
+                        </span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Approve / Reject Controls */}
+                <div className="pt-2.5 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center gap-2">
+                  <input
+                    type="text"
+                    value={noteByRequestId[req.id] ?? req.reviewNote ?? ''}
+                    onChange={(e) =>
+                      setNoteByRequestId((prev) => ({
+                        ...prev,
+                        [req.id]: e.target.value,
+                      }))
+                    }
+                    placeholder="Catatan review / alasan reject (opsional)..."
+                    className={`flex-1 px-3 py-1.5 rounded-lg text-xs border ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 text-white'
+                        : 'bg-white border-slate-300 text-slate-900'
+                    }`}
+                  />
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={processingId === req.id}
+                      data-testid={`approve-leave-btn-${req.id}`}
+                      onClick={() => handleDecision(req.id, 'APPROVED')}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Approve</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={processingId === req.id}
+                      data-testid={`reject-leave-btn-${req.id}`}
+                      onClick={() => handleDecision(req.id, 'REJECTED')}
+                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <XCircle className="w-3.5 h-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Lightbox Modal for Attachment Proof */}
+      {previewAttachmentUrl && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          onClick={() => setPreviewAttachmentUrl(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/85 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-w-3xl w-full bg-slate-900 border border-slate-700 rounded-2xl p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-[#00B4D8]">
+                Preview Lampiran Bukti Izin / Surat Dokter
+              </span>
+              <div className="flex items-center gap-2">
+                <a
+                  href={previewAttachmentUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[#00B4D8]/20 text-[#00B4D8] inline-flex items-center gap-1"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka Tab Baru</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewAttachmentUrl(null)}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <img
+              src={previewAttachmentUrl}
+              alt="Bukti Lampiran Full"
+              className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-950"
+            />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+};

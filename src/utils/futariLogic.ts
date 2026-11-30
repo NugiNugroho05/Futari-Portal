@@ -186,7 +186,12 @@ export interface AttendanceRecord {
   is_overtime?: boolean | null;
   locationWatermark: string;
   mapsUri?: string;
-  photoDataUrl?: string;
+  photoDataUrl?: string; // Foto Timestamp Check-In
+  checkOutPhotoUrl?: string; // Foto Timestamp Check-Out
+  leaveAttachmentUrl?: string; // Foto Bukti Izin (Screenshot WA / Surat Dokter)
+  leaveRequestType?: LeaveRequestTypeCode;
+  leaveApprovalStatus?: LeaveRequestApprovalStatus;
+  isRejectedLeave?: boolean;
   status: 'checked_in' | 'completed' | 'checked_out';
 }
 
@@ -264,6 +269,8 @@ export interface CompanySopItem {
 }
 
 export type FleetVehicleStatus = 'Tersedia' | 'Digunakan' | 'Servis';
+export type VehicleConditionStatus = 'AVAILABLE' | 'TROUBLE';
+export type VehicleBookingApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
 export interface FleetVehicleItem {
   id: string;
@@ -272,6 +279,9 @@ export interface FleetVehicleItem {
   status: FleetVehicleStatus;
   branch: BranchType;
   notes?: string;
+  image_url?: string | null;
+  condition_status?: VehicleConditionStatus;
+  trouble_note?: string | null;
 }
 
 export interface WorkTaskItem {
@@ -330,18 +340,62 @@ export interface ChatMessageItem {
   isAnnouncement?: boolean;
 }
 
+export type LeaveRequestTypeCode =
+  | 'ANNUAL_LEAVE'
+  | 'SICK'
+  | 'URGENT_LEAVE'
+  | 'LATE';
+
+export type LeaveRequestApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+export interface SupabaseLeaveRequestRow {
+  id: string | number;
+  created_at?: string | null;
+  user_id?: string | null;
+  employee_name: string;
+  division?: string | null;
+  request_type: LeaveRequestTypeCode | string;
+  start_date: string; // YYYY-MM-DD
+  end_date: string; // YYYY-MM-DD
+  estimated_arrival_time?: string | null;
+  reason: string;
+  attachment_url?: string | null;
+  status: LeaveRequestApprovalStatus | string;
+  approved_by_finance?: string | null;
+  approved_by_exec?: string | null;
+  reviewed_by?: string | null;
+  review_note?: string | null;
+}
+
 export interface LeaveRecordItem {
   id: string;
   staffId: string;
+  staffEmail?: string;
+  user_id?: string | null;
   staffName: string;
   role: string;
   divisionLabel: string;
   branch: BranchType;
-  leaveType: 'Cuti Tahunan' | 'Izin Sakit' | 'Izin Khusus' | 'Cuti Bersama';
+  leaveType:
+    | 'Cuti Tahunan'
+    | 'Izin Sakit'
+    | 'Izin Khusus'
+    | 'Cuti Bersama'
+    | 'Izin Telat';
+  requestType?: LeaveRequestTypeCode;
+  hasDoctorNote?: boolean;
+  estimatedArrivalTime?: string | null;
+  attachmentUrl?: string | null;
   startDate: string; // YYYY-MM-DD
   endDate: string; // YYYY-MM-DD
   reason: string;
-  status: 'Approved' | 'Pending';
+  status: 'Approved' | 'Pending' | 'Rejected';
+  approvalStatus?: LeaveRequestApprovalStatus;
+  approvedByFinance?: string | null;
+  approvedByExec?: string | null;
+  reviewedBy?: string | null;
+  reviewNote?: string | null;
+  createdAt?: string | null;
   badgeLabel: string; // e.g., "Ferdy - Cuti Tahunan"
 }
 
@@ -357,6 +411,12 @@ export interface VehicleBookingRow {
   start_time: string; // timestamptz
   end_time: string; // timestamptz
   purpose: string;
+  destination_name?: string | null;
+  destination_maps_url?: string | null;
+  approval_status?: VehicleBookingApprovalStatus | string | null;
+  approved_by?: string | null;
+  admin_override_note?: string | null;
+  last_modified_by?: string | null;
   created_at?: string;
 }
 
@@ -378,6 +438,12 @@ export interface CalendarEventItem {
   start_time?: string; // timestamptz ISO string
   end_time?: string; // timestamptz ISO string
   purpose?: string;
+  destination_name?: string | null;
+  destination_maps_url?: string | null;
+  approval_status?: VehicleBookingApprovalStatus;
+  approved_by?: string | null;
+  admin_override_note?: string | null;
+  last_modified_by?: string | null;
 }
 
 export interface DailyChecklistItem {
@@ -2365,13 +2431,20 @@ export function buildMonthlyCalendarGrid(
   };
 
   const buildCell = (dateStr: string, dayNumber: number, isCurrentMonth: boolean): CalendarDayCell => {
-    const dayLeaves = leaves.filter((lv) => dateStr >= lv.startDate && dateStr <= lv.endDate);
+    const dayLeaves = leaves.filter((lv) => {
+      if (lv.status === 'Rejected' || lv.approvalStatus === 'REJECTED') return false;
+      if (lv.requestType === 'LATE' || lv.leaveType === 'Izin Telat') return false;
+      return dateStr >= lv.startDate && dateStr <= lv.endDate;
+    });
     const dayEvents = events.filter((ev) => dateStr >= ev.startDate && dateStr <= ev.endDate);
     const officeEvents = dayEvents.filter(
       (ev) => (ev.eventType || 'Event Kantor') === 'Event Kantor'
     );
     const carBookings = dayEvents.filter(
-      (ev) => ev.eventType === 'Booking Mobil Operasional'
+      (ev) =>
+        ev.eventType === 'Booking Mobil Operasional' &&
+        ev.approval_status !== 'PENDING' &&
+        ev.approval_status !== 'REJECTED'
     );
     // Calendar Sync: Render tasks on the grid specifically on their Deadline Date / due_date
     const deadlineTasks = tasks.filter((t) => {
@@ -4278,6 +4351,41 @@ export function formatJakartaTimeHHMM(date: Date = new Date()): string {
   return formatRealTimeHHMM(date);
 }
 
+export const LEGAL_COMPANY_ENTITY_NAME = 'PT HAMPARAN IDEA UTAMA';
+
+export function encodeAttendancePhotoUrlPair(
+  checkInPhotoUrl?: string | null,
+  checkOutPhotoUrl?: string | null
+): string | null {
+  const cleanIn = (checkInPhotoUrl || '').split('#')[0].trim();
+  const cleanOut = (checkOutPhotoUrl || '').split('#')[0].trim();
+  if (!cleanIn && !cleanOut) return null;
+  if (cleanIn && cleanOut) {
+    return `${cleanIn}#photo_out=${encodeURIComponent(cleanOut)}`;
+  }
+  return cleanIn || cleanOut;
+}
+
+export function decodeAttendancePhotoUrlPair(rawPhotoUrl?: string | null): {
+  checkInPhotoUrl?: string;
+  checkOutPhotoUrl?: string;
+} {
+  if (!rawPhotoUrl || !rawPhotoUrl.trim()) return {};
+  const [basePart, hashPart] = rawPhotoUrl.split('#');
+  const checkInPhotoUrl = basePart.trim() || undefined;
+  let checkOutPhotoUrl: string | undefined;
+  if (hashPart) {
+    try {
+      const params = new URLSearchParams(hashPart);
+      const outVal = params.get('photo_out');
+      if (outVal) checkOutPhotoUrl = outVal.trim();
+    } catch {
+      // Ignore malformed hash
+    }
+  }
+  return { checkInPhotoUrl, checkOutPhotoUrl };
+}
+
 /**
  * Maps a Supabase `attendance` row to the in-app `AttendanceRecord` used by the
  * Attendance history table, Team dashboard and PDF / Excel exports.
@@ -4308,6 +4416,7 @@ export function mapSupabaseAttendanceRowToRecord(
   const resolvedLocationAddress =
     (row.location_address || '').trim() ||
     (mode === 'WFO' ? defaultOfficeAddress : 'Work From Event (WFE)');
+  const decodedPhotos = decodeAttendancePhotoUrlPair(row.photo_url);
 
   return {
     id: row.id !== undefined && row.id !== null ? String(row.id) : `att_${email}_${row.check_in_time}`,
@@ -4334,7 +4443,8 @@ export function mapSupabaseAttendanceRowToRecord(
     location_address: resolvedLocationAddress,
     is_overtime: Boolean(row.is_overtime),
     locationWatermark: resolvedLocationAddress,
-    photoDataUrl: row.photo_url || undefined,
+    photoDataUrl: decodedPhotos.checkInPhotoUrl,
+    checkOutPhotoUrl: decodedPhotos.checkOutPhotoUrl,
     status: clockOutHHMM ? 'completed' : 'checked_in',
   };
 }
@@ -5847,6 +5957,17 @@ export function mapVehicleBookingRowToCalendarEvent(
   const picDisplay = matchedMember
     ? `${matchedMember.name} (${matchedMember.email})`
     : row.email || 'Personel Futari';
+  const rawStatus = String(row.approval_status || '').trim().toUpperCase();
+  const normalizedApprovalStatus: VehicleBookingApprovalStatus =
+    rawStatus === 'APPROVED'
+      ? 'APPROVED'
+      : rawStatus === 'REJECTED'
+      ? 'REJECTED'
+      : 'PENDING';
+  const destinationDisplay = (row.destination_name || '').trim();
+  const locationText =
+    destinationDisplay ||
+    (matchedMember?.branch === 'Bandung' ? 'Bandung Hub' : 'Jakarta HQ');
 
   return {
     id: rowId,
@@ -5861,17 +5982,75 @@ export function mapVehicleBookingRowToCalendarEvent(
     startDate: startDateStr,
     endDate: endDateStr,
     timeSlot: `${startHHMM} - ${endHHMM} WIB`,
-    location: matchedMember?.branch === 'Bandung' ? 'Bandung Hub' : 'Jakarta HQ',
+    location: locationText,
+    destination_name: row.destination_name || null,
+    destination_maps_url: row.destination_maps_url || null,
+    approval_status: normalizedApprovalStatus,
+    approved_by: row.approved_by || null,
+    admin_override_note: row.admin_override_note || null,
+    last_modified_by: row.last_modified_by || null,
     picName: picDisplay,
     branch: matchedMember?.branch || 'JKT',
-    notes: `Booked by ${row.email}`,
+    notes: row.admin_override_note
+      ? `Penyesuaian Admin (${row.last_modified_by || 'Fleet Approver'}): ${row.admin_override_note}`
+      : `Booked by ${row.email}`,
   };
 }
 
 /**
- * Synchronizes an employee's attendance logs with approved Leave / Cuti records from the operational calendar.
- * If the user has an active 'Cuti' scheduled for a specific date, that date is explicitly labeled as 'Cuti' (Leave)
- * in exported PDF/Excel rows.
+ * Formats the official concise Status label for Web, PDF, and Excel Attendance Forms:
+ * `WFO`, `WFE`, `Izin Telat`, `Izin Urgent`, `Sakit`, `OFF / CUTI`, or `Alpa`.
+ */
+export function formatOfficialAttendanceStatus(log: AttendanceRecord): string {
+  const modeStr = String(log.mode || '').trim();
+  const lower = modeStr.toLowerCase();
+  if (lower === 'alpa') return 'Alpa';
+  if (log.leaveRequestType === 'LATE' && !log.isRejectedLeave) {
+    return 'Izin Telat';
+  }
+  if (log.leaveRequestType === 'URGENT_LEAVE' && !log.isRejectedLeave) {
+    return 'Izin Urgent';
+  }
+  if (log.leaveRequestType === 'SICK' && !log.isRejectedLeave) {
+    return 'Sakit';
+  }
+  if (log.leaveRequestType === 'ANNUAL_LEAVE' && !log.isRejectedLeave) {
+    return 'OFF / CUTI';
+  }
+  if (lower.includes('izin telat')) return 'Izin Telat';
+  if (lower.includes('izin urgent') || lower.includes('izin khusus')) {
+    return 'Izin Urgent';
+  }
+  if (lower.includes('sakit')) return 'Sakit';
+  if (lower.includes('cuti') || lower.includes('off / cuti') || lower.includes('leave')) {
+    return 'OFF / CUTI';
+  }
+  if (log.isHybridTransition) {
+    return `WFO → WFE (${log.wfeTransitionTime || '-'})`;
+  }
+  return modeStr || 'WFO';
+}
+
+/**
+ * Formats the `Jam In` cell text, appending `(Telat X menit)` ONLY if the user
+ * is genuinely late without an approved/pending LATE excuse (or if their LATE excuse was REJECTED).
+ */
+export function formatAttendanceJamInWithLate(log: AttendanceRecord): string {
+  const baseIn = log.checkInTime || '-';
+  const lateMins = Number(log.lateMinutes) || 0;
+  if (lateMins > 0 && /^\d{2}:\d{2}$/.test(baseIn)) {
+    return `${baseIn} (Telat ${lateMins} menit)`;
+  }
+  return baseIn;
+}
+
+/**
+ * Synchronizes an employee's attendance logs with Leave / Izin / Sakit / Telat records (`leave_requests`).
+ * - `'PENDING'` & `'APPROVED'` `'LATE'`: `lateMinutes = 0`, status `'Izin Telat'`, preserves actual `checkInTime`.
+ * - `'REJECTED'` `'LATE'`: reads actual `checkInTime` (`HH:mm`) and computes `calculateLateMinutes(checkInTime)`
+ *   (e.g., `"Telat 41 menit"`), or `'Alpa'` if no Check-In occurred on that day.
+ * - `'ANNUAL_LEAVE'` (`PENDING` / `APPROVED`): concise status `'OFF / CUTI'` + full reason & approval status in Keterangan.
+ * - `'URGENT_LEAVE'`, `'SICK'`, `'ANNUAL_LEAVE'` when `'REJECTED'` without Check-In: status reverts to `'Alpa'`!
  */
 export function syncAttendanceLogsWithLeave(
   logs: AttendanceRecord[],
@@ -5883,13 +6062,20 @@ export function syncAttendanceLogsWithLeave(
   const empId = (employee.staffId || '').trim().toLowerCase();
   const empEmail = (employee.email || '').trim().toLowerCase();
   const empName = (employee.name || '').trim().toLowerCase();
+  const todayJakartaStr = toJakartaDateKey(new Date());
 
-  // Find all approved leaves for this employee
   interface LeaveSpan {
     id: string;
     startDate: string;
     endDate: string;
     leaveType?: string;
+    requestType?: LeaveRequestTypeCode;
+    hasDoctorNote?: boolean;
+    estimatedArrivalTime?: string | null;
+    attachmentUrl?: string | null;
+    approvalStatus: LeaveRequestApprovalStatus;
+    reviewedBy?: string | null;
+    reviewNote?: string | null;
     reason?: string;
   }
 
@@ -5897,20 +6083,44 @@ export function syncAttendanceLogsWithLeave(
 
   if (leaves && leaves.length > 0) {
     for (const lv of leaves) {
-      if (lv.status && lv.status !== 'Approved') continue;
+      const normStatus: LeaveRequestApprovalStatus =
+        lv.approvalStatus === 'REJECTED' || lv.status === 'Rejected'
+          ? 'REJECTED'
+          : lv.approvalStatus === 'PENDING' || lv.status === 'Pending'
+          ? 'PENDING'
+          : 'APPROVED';
+
       const lvStaffId = (lv.staffId || '').trim().toLowerCase();
+      const lvEmail = (lv.staffEmail || '').trim().toLowerCase();
       const lvName = (lv.staffName || '').trim().toLowerCase();
       const matches =
         (empId && lvStaffId === empId) ||
+        (empEmail && lvEmail && lvEmail === empEmail) ||
         (empName && lvName === empName) ||
-        (empName && lvName.includes(empName)) ||
-        (empName && empName.includes(lvName));
+        (empName && lvName && lvName.includes(empName)) ||
+        (empName && lvName && empName.includes(lvName));
       if (matches) {
+        const resolvedReqType: LeaveRequestTypeCode =
+          lv.requestType ||
+          (lv.leaveType === 'Izin Sakit'
+            ? 'SICK'
+            : lv.leaveType === 'Izin Khusus'
+            ? 'URGENT_LEAVE'
+            : lv.leaveType === 'Izin Telat'
+            ? 'LATE'
+            : 'ANNUAL_LEAVE');
         userLeaves.push({
           id: lv.id,
           startDate: lv.startDate,
           endDate: lv.endDate || lv.startDate,
           leaveType: lv.leaveType,
+          requestType: resolvedReqType,
+          hasDoctorNote: lv.hasDoctorNote,
+          estimatedArrivalTime: lv.estimatedArrivalTime,
+          attachmentUrl: lv.attachmentUrl || null,
+          approvalStatus: normStatus,
+          reviewedBy: lv.reviewedBy || null,
+          reviewNote: lv.reviewNote || null,
           reason: lv.reason,
         });
       }
@@ -5941,7 +6151,9 @@ export function syncAttendanceLogsWithLeave(
           id: ev.id,
           startDate: ev.startDate,
           endDate: ev.endDate || ev.startDate,
-          leaveType: 'Cuti (Leave)',
+          leaveType: 'Cuti Tahunan',
+          requestType: 'ANNUAL_LEAVE',
+          approvalStatus: 'APPROVED',
           reason: ev.title,
         });
       }
@@ -5950,70 +6162,267 @@ export function syncAttendanceLogsWithLeave(
 
   if (userLeaves.length === 0) return logs;
 
-  // Clone existing logs
+  // Sort so APPROVED / PENDING leaves are processed AFTER REJECTED leaves (so if a user re-submitted & got approved on the same date, the valid request wins)
+  const orderedLeaves = [...userLeaves].sort((a, b) => {
+    const score = (s: LeaveRequestApprovalStatus) =>
+      s === 'APPROVED' ? 2 : s === 'PENDING' ? 1 : 0;
+    return score(a.approvalStatus) - score(b.approvalStatus);
+  });
+
   const updatedLogs = [...logs];
 
-  for (const leave of userLeaves) {
-    // Generate dates between startDate and endDate
-    const start = new Date(leave.startDate);
-    const end = new Date(leave.endDate || leave.startDate);
+  for (const leave of orderedLeaves) {
+    const start = new Date(`${leave.startDate}T00:00:00Z`);
+    const end = new Date(`${leave.endDate || leave.startDate}T00:00:00Z`);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) continue;
+
+    const approvalLabel =
+      leave.approvalStatus === 'APPROVED'
+        ? 'APPROVED'
+        : leave.approvalStatus === 'PENDING'
+        ? 'PENDING'
+        : 'REJECTED';
+    const cleanReasonText = stripLeaveReasonPrefixTags(leave.reason || '');
 
     const cur = new Date(start);
     while (cur <= end) {
       const dateStr = cur.toISOString().split('T')[0];
 
-      // Skip leave dates outside the explicitly requested payroll period / date range
       if (dateRange?.startDate && dateStr < dateRange.startDate) {
-        cur.setDate(cur.getDate() + 1);
+        cur.setUTCDate(cur.getUTCDate() + 1);
         continue;
       }
       if (dateRange?.endDate && dateStr > dateRange.endDate) {
-        cur.setDate(cur.getDate() + 1);
+        cur.setUTCDate(cur.getUTCDate() + 1);
         continue;
       }
 
-      // Check if there is already an attendance log for this date
       const existingIdx = updatedLogs.findIndex((l) => l.date === dateStr);
-      const leaveLabel = leave.leaveType || 'Cuti (Leave)';
-      const leaveReason = leave.reason ? `Cuti: ${leave.reason}` : `Cuti (${leaveLabel})`;
+
+      // -----------------------------------------------------------------------
+      // CASE 1: REJECTED REQUEST (`REJECTED`)
+      // - If employee checked in on that day: recompute actual late duration from `checkInTime`!
+      // - If employee did NOT check in on that day (and date <= today): mark as `'Alpa'`!
+      // -----------------------------------------------------------------------
+      if (leave.approvalStatus === 'REJECTED') {
+        const typeTitle = formatLeaveBadgeTitle(
+          leave.requestType || 'ANNUAL_LEAVE',
+          leave.hasDoctorNote
+        );
+        const rejectInfo = `Pengajuan ${typeTitle} [REJECTED${
+          leave.reviewedBy ? ` oleh ${leave.reviewedBy}` : ''
+        }]${leave.reviewNote ? ` — Catatan: ${leave.reviewNote}` : ''}${
+          cleanReasonText ? ` (Alasan: ${cleanReasonText})` : ''
+        }`;
+
+        if (existingIdx >= 0) {
+          const prevLog = updatedLogs[existingIdx];
+          const hasRealCheckIn = /^\d{2}:\d{2}$/.test(prevLog.checkInTime || '');
+          if (hasRealCheckIn) {
+            const actualLateMinutes = calculateLateMinutes(prevLog.checkInTime);
+            const rawMode: 'WFO' | 'WFE' =
+              prevLog.initialMode === 'WFE' || String(prevLog.mode).startsWith('WFE')
+                ? 'WFE'
+                : 'WFO';
+            const prevJob = (prevLog.task_description || prevLog.overtimeNote || '').trim();
+            const mergedDesc =
+              prevJob && prevJob !== '-' && !prevJob.includes('[REJECTED')
+                ? `${prevJob} | ${rejectInfo}`
+                : rejectInfo;
+            updatedLogs[existingIdx] = {
+              ...prevLog,
+              mode: rawMode,
+              lateMinutes: actualLateMinutes,
+              leaveAttachmentUrl:
+                leave.attachmentUrl || prevLog.leaveAttachmentUrl,
+              leaveRequestType: leave.requestType,
+              leaveApprovalStatus: 'REJECTED',
+              isRejectedLeave: true,
+              task_description: mergedDesc,
+              overtimeNote: mergedDesc,
+            };
+          } else {
+            updatedLogs[existingIdx] = {
+              ...prevLog,
+              mode: 'Alpa' as any,
+              checkInTime: '-',
+              checkOutTime: '-',
+              regularHours: 0,
+              lateMinutes: 0,
+              leaveAttachmentUrl:
+                leave.attachmentUrl || prevLog.leaveAttachmentUrl,
+              leaveRequestType: leave.requestType,
+              leaveApprovalStatus: 'REJECTED',
+              isRejectedLeave: true,
+              task_description: `${rejectInfo} — Tanpa Kehadiran (Alpa)`,
+              overtimeNote: `${rejectInfo} — Tanpa Kehadiran (Alpa)`,
+            };
+          }
+        } else if (dateStr <= todayJakartaStr) {
+          updatedLogs.push({
+            id: `leave_rejected_alpa_${leave.id}_${dateStr}`,
+            staffId: employee.staffId,
+            email: employee.email,
+            staffName: employee.name,
+            role: employee.role,
+            branch: employee.branch,
+            date: dateStr,
+            mode: 'Alpa' as any,
+            checkInTime: '-',
+            checkOutTime: '-',
+            regularHours: 0,
+            lateMinutes: 0,
+            overtimeHours: 0,
+            overtimePay: 0,
+            leaveAttachmentUrl: leave.attachmentUrl || undefined,
+            leaveRequestType: leave.requestType,
+            leaveApprovalStatus: 'REJECTED',
+            isRejectedLeave: true,
+            overtimeNote: `${rejectInfo} — Tanpa Kehadiran (Alpa)`,
+            task_description: `${rejectInfo} — Tanpa Kehadiran (Alpa)`,
+            locationWatermark: 'Status: Alpa (Pengajuan Izin Ditolak)',
+            status: 'completed',
+          });
+        }
+
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        continue;
+      }
+
+      // -----------------------------------------------------------------------
+      // CASE 2: IZIN DATANG TELAT (`LATE` — PENDING or APPROVED)
+      // - Preserves actual Check-In timestamp, sets `lateMinutes = 0`, Status = `'Izin Telat'`
+      // -----------------------------------------------------------------------
+      if (leave.requestType === 'LATE' || leave.leaveType === 'Izin Telat') {
+        const etaSuffix = leave.estimatedArrivalTime
+          ? ` (Est. Tiba ${leave.estimatedArrivalTime} WIB)`
+          : '';
+        const lateDesc = `Izin Telat [${approvalLabel}]${etaSuffix} — Alasan: ${
+          cleanReasonText || 'Izin datang terlambat'
+        }`;
+
+        if (existingIdx >= 0) {
+          const prevLog = updatedLogs[existingIdx];
+          const prevDesc = (prevLog.task_description || prevLog.overtimeNote || '').trim();
+          const mergedDesc =
+            prevDesc &&
+            prevDesc !== '-' &&
+            !prevDesc.startsWith('Checked-In (') &&
+            !prevDesc.includes('Izin Telat [')
+              ? `${prevDesc} | ${lateDesc}`
+              : lateDesc;
+          updatedLogs[existingIdx] = {
+            ...prevLog,
+            mode: 'Izin Telat' as any,
+            lateMinutes: 0,
+            leaveAttachmentUrl:
+              leave.attachmentUrl || prevLog.leaveAttachmentUrl,
+            leaveRequestType: 'LATE',
+            leaveApprovalStatus: leave.approvalStatus,
+            isRejectedLeave: false,
+            task_description: mergedDesc,
+            overtimeNote: mergedDesc,
+          };
+        } else {
+          updatedLogs.push({
+            id: `leave_late_${leave.id}_${dateStr}`,
+            staffId: employee.staffId,
+            email: employee.email,
+            staffName: employee.name,
+            role: employee.role,
+            branch: employee.branch,
+            date: dateStr,
+            mode: 'Izin Telat' as any,
+            checkInTime: leave.estimatedArrivalTime
+              ? `Est. ${leave.estimatedArrivalTime}`
+              : '-',
+            checkOutTime: '-',
+            regularHours: 0,
+            lateMinutes: 0,
+            overtimeHours: 0,
+            overtimePay: 0,
+            leaveAttachmentUrl: leave.attachmentUrl || undefined,
+            leaveRequestType: 'LATE',
+            leaveApprovalStatus: leave.approvalStatus,
+            isRejectedLeave: false,
+            overtimeNote: lateDesc,
+            task_description: lateDesc,
+            locationWatermark: `Izin Telat [${approvalLabel}]`,
+            status: 'completed',
+          });
+        }
+
+        cur.setUTCDate(cur.getUTCDate() + 1);
+        continue;
+      }
+
+      // -----------------------------------------------------------------------
+      // CASE 3: FULL-DAY LEAVE (`ANNUAL_LEAVE` -> `OFF / CUTI`, `SICK` -> `Sakit`, `URGENT_LEAVE` -> `Izin Urgent`)
+      // -----------------------------------------------------------------------
+      const conciseStatus =
+        leave.requestType === 'ANNUAL_LEAVE'
+          ? 'OFF / CUTI'
+          : leave.requestType === 'SICK'
+          ? 'Sakit'
+          : 'Izin Urgent';
+
+      const detailTypeLabel =
+        leave.requestType === 'ANNUAL_LEAVE'
+          ? 'Cuti Tahunan'
+          : leave.requestType === 'SICK'
+          ? leave.hasDoctorNote
+            ? 'Izin Sakit (Surat Dokter)'
+            : 'Izin Sakit (Tanpa Surat Dokter)'
+          : 'Izin Urgent / Khusus';
+
+      const leaveDesc = `${detailTypeLabel} [${approvalLabel}]${
+        cleanReasonText ? ` — Alasan: ${cleanReasonText}` : ''
+      }`;
 
       if (existingIdx >= 0) {
-        // Label the existing row with the specific leave status and reason
         updatedLogs[existingIdx] = {
           ...updatedLogs[existingIdx],
-          mode: leaveLabel as any,
-          task_description: leaveReason,
-          overtimeNote: leaveReason,
+          mode: conciseStatus as any,
+          lateMinutes: 0,
+          leaveAttachmentUrl:
+            leave.attachmentUrl || updatedLogs[existingIdx].leaveAttachmentUrl,
+          leaveRequestType: leave.requestType,
+          leaveApprovalStatus: leave.approvalStatus,
+          isRejectedLeave: false,
+          task_description: leaveDesc,
+          overtimeNote: leaveDesc,
         };
       } else {
-        // Insert a new Cuti entry for this date
         updatedLogs.push({
           id: `leave_${leave.id}_${dateStr}`,
           staffId: employee.staffId,
+          email: employee.email,
           staffName: employee.name,
           role: employee.role,
           branch: employee.branch,
           date: dateStr,
-          mode: leaveLabel as any,
+          mode: conciseStatus as any,
           checkInTime: '-',
           checkOutTime: '-',
           regularHours: 0,
           lateMinutes: 0,
           overtimeHours: 0,
           overtimePay: 0,
-          overtimeNote: leaveReason,
-          task_description: leaveReason,
-          locationWatermark: `Cuti Terjadwal — ${leaveLabel}`,
+          leaveAttachmentUrl: leave.attachmentUrl || undefined,
+          leaveRequestType: leave.requestType,
+          leaveApprovalStatus: leave.approvalStatus,
+          isRejectedLeave: false,
+          overtimeNote: leaveDesc,
+          task_description: leaveDesc,
+          locationWatermark: `${detailTypeLabel} [${approvalLabel}]`,
           status: 'completed',
         });
       }
 
-      cur.setDate(cur.getDate() + 1);
+      cur.setUTCDate(cur.getUTCDate() + 1);
     }
   }
 
-  // Re-sort chronologically by date
   return updatedLogs.sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -6156,4 +6565,821 @@ export function rankBreakSlots(ids: string[]): Map<string, number> {
   const ranks = new Map<string, number>();
   sorted.forEach((id, i) => ranks.set(id, i));
   return ranks;
+}
+
+// ============================================================================
+// MODUL 1: SISTEM IZIN, CUTI, SAKIT & TELAT + KUOTA TAHUNAN (`leave_requests`)
+// ============================================================================
+
+export const ANNUAL_LEAVE_QUOTA_DAYS = 12;
+export const SICK_WITHOUT_LETTER_QUOTA_DAYS = 3;
+
+export function stripLeaveReasonPrefixTags(reason: string): string {
+  return (reason || '')
+    .replace(/^\[(SURAT DOKTER|TANPA SURAT DOKTER)\]\s*/i, '')
+    .trim();
+}
+
+export function encodeLeaveReasonWithSickMode(
+  cleanReason: string,
+  requestType: LeaveRequestTypeCode,
+  hasDoctorNote?: boolean
+): string {
+  const base = stripLeaveReasonPrefixTags(cleanReason);
+  if (requestType !== 'SICK') return base;
+  return hasDoctorNote
+    ? `[SURAT DOKTER] ${base}`
+    : `[TANPA SURAT DOKTER] ${base}`;
+}
+
+export function encodeLeaveAttachmentUrlWithMeta(
+  publicUrl: string | null | undefined,
+  meta: { email?: string; hasDoctorNote?: boolean }
+): string | null {
+  if (!publicUrl) return null;
+  const cleanBase = publicUrl.split('#')[0];
+  const params = new URLSearchParams();
+  if (meta.email) params.set('email', meta.email.trim().toLowerCase());
+  if (meta.hasDoctorNote !== undefined) {
+    params.set('doctor_note', meta.hasDoctorNote ? '1' : '0');
+  }
+  const qs = params.toString();
+  return qs ? `${cleanBase}#${qs}` : cleanBase;
+}
+
+export function decodeLeaveAttachmentUrlMeta(rawUrl?: string | null): {
+  cleanUrl: string | null;
+  email?: string;
+  hasDoctorNote?: boolean;
+} {
+  if (!rawUrl || !rawUrl.trim()) return { cleanUrl: null };
+  const [cleanBase, hashPart] = rawUrl.split('#');
+  if (!hashPart) return { cleanUrl: cleanBase };
+  try {
+    const params = new URLSearchParams(hashPart);
+    const email = params.get('email') || undefined;
+    const docRaw = params.get('doctor_note');
+    const hasDoctorNote =
+      docRaw === '1' ? true : docRaw === '0' ? false : undefined;
+    return { cleanUrl: cleanBase, email, hasDoctorNote };
+  } catch {
+    return { cleanUrl: cleanBase };
+  }
+}
+
+export function detectSickWithDoctorNote(params: {
+  hasDoctorNote?: boolean;
+  reason?: string | null;
+  attachmentUrl?: string | null;
+}): boolean {
+  if (typeof params.hasDoctorNote === 'boolean') return params.hasDoctorNote;
+  const reasonStr = params.reason || '';
+  if (/\[TANPA SURAT DOKTER\]/i.test(reasonStr)) return false;
+  if (/\[SURAT DOKTER\]/i.test(reasonStr)) return true;
+  const decoded = decodeLeaveAttachmentUrlMeta(params.attachmentUrl);
+  if (typeof decoded.hasDoctorNote === 'boolean') return decoded.hasDoctorNote;
+  return Boolean(decoded.cleanUrl);
+}
+
+export function normalizeLeaveRequestType(
+  rawType?: string | null
+): LeaveRequestTypeCode {
+  const upper = String(rawType || '').trim().toUpperCase();
+  if (upper === 'ANNUAL_LEAVE' || upper === 'CUTI TAHUNAN' || upper === 'CUTI') {
+    return 'ANNUAL_LEAVE';
+  }
+  if (upper === 'SICK' || upper === 'IZIN SAKIT' || upper === 'SAKIT') {
+    return 'SICK';
+  }
+  if (
+    upper === 'URGENT_LEAVE' ||
+    upper === 'IZIN KHUSUS' ||
+    upper === 'IZIN URGENT'
+  ) {
+    return 'URGENT_LEAVE';
+  }
+  if (upper === 'LATE' || upper === 'IZIN TELAT') {
+    return 'LATE';
+  }
+  return 'ANNUAL_LEAVE';
+}
+
+export function normalizeLeaveApprovalStatus(
+  rawStatus?: string | null
+): LeaveRequestApprovalStatus {
+  const upper = String(rawStatus || '').trim().toUpperCase();
+  if (upper === 'APPROVED') return 'APPROVED';
+  if (upper === 'REJECTED') return 'REJECTED';
+  return 'PENDING';
+}
+
+export function formatLeaveRequestTypeLabel(
+  type: LeaveRequestTypeCode,
+  hasDoctorNote?: boolean
+): LeaveRecordItem['leaveType'] {
+  if (type === 'ANNUAL_LEAVE') return 'Cuti Tahunan';
+  if (type === 'SICK') return 'Izin Sakit';
+  if (type === 'URGENT_LEAVE') return 'Izin Khusus';
+  return 'Izin Telat';
+}
+
+export function formatLeaveBadgeTitle(
+  type: LeaveRequestTypeCode,
+  hasDoctorNote?: boolean
+): string {
+  if (type === 'ANNUAL_LEAVE') return 'Cuti Tahunan';
+  if (type === 'SICK') {
+    return hasDoctorNote ? 'Sakit (Surat Dokter)' : 'Izin Sakit';
+  }
+  if (type === 'URGENT_LEAVE') return 'Izin Urgent';
+  return 'Izin Telat';
+}
+
+/**
+ * Maps a row from Supabase `leave_requests` into an enriched `LeaveRecordItem`.
+ */
+export function mapSupabaseLeaveRequestToRecord(
+  row: SupabaseLeaveRequestRow,
+  staffList: StaffMemberRecord[] = []
+): LeaveRecordItem {
+  const decodedAtt = decodeLeaveAttachmentUrlMeta(row.attachment_url);
+  const empNameClean = (row.employee_name || '').trim();
+  const empNameLower = empNameClean.toLowerCase();
+
+  const matchedStaff =
+    (decodedAtt.email
+      ? staffList.find(
+          (s) => (s.email || '').trim().toLowerCase() === decodedAtt.email
+        )
+      : undefined) ||
+    staffList.find(
+      (s) => (s.name || '').trim().toLowerCase() === empNameLower
+    ) ||
+    staffList.find(
+      (s) =>
+        empNameLower.length >= 3 &&
+        ((s.name || '').trim().toLowerCase().includes(empNameLower) ||
+          empNameLower.includes((s.name || '').trim().toLowerCase()))
+    );
+
+  const requestType = normalizeLeaveRequestType(row.request_type);
+  const approvalStatus = normalizeLeaveApprovalStatus(row.status);
+  const hasDoctorNote =
+    requestType === 'SICK'
+      ? detectSickWithDoctorNote({
+          reason: row.reason,
+          attachmentUrl: row.attachment_url,
+        })
+      : undefined;
+
+  const cleanReason = stripLeaveReasonPrefixTags(row.reason || '');
+  const staffDisplayName = matchedStaff?.name || empNameClean || 'Karyawan Futari';
+  const firstName = staffDisplayName.split(' ')[0];
+  const shortTypeTitle = formatLeaveBadgeTitle(requestType, hasDoctorNote);
+  const statusSuffix = approvalStatus === 'PENDING' ? ' [Pending]' : '';
+
+  return {
+    id: String(row.id),
+    staffId: matchedStaff?.staffId || String(row.user_id || empNameClean),
+    staffEmail:
+      decodedAtt.email || (matchedStaff?.email || '').trim().toLowerCase() || undefined,
+    user_id: row.user_id || null,
+    staffName: staffDisplayName,
+    role: matchedStaff?.role || '-',
+    divisionLabel:
+      row.division || matchedStaff?.divisionLabel || 'Operasional Futari',
+    branch: matchedStaff?.branch || 'JKT',
+    leaveType: formatLeaveRequestTypeLabel(requestType, hasDoctorNote),
+    requestType,
+    hasDoctorNote,
+    estimatedArrivalTime: row.estimated_arrival_time || null,
+    attachmentUrl: decodedAtt.cleanUrl,
+    startDate: row.start_date,
+    endDate: row.end_date || row.start_date,
+    reason: cleanReason,
+    status:
+      approvalStatus === 'APPROVED'
+        ? 'Approved'
+        : approvalStatus === 'REJECTED'
+        ? 'Rejected'
+        : 'Pending',
+    approvalStatus,
+    approvedByFinance: row.approved_by_finance || null,
+    approvedByExec: row.approved_by_exec || null,
+    reviewedBy: row.reviewed_by || null,
+    reviewNote: row.review_note || null,
+    createdAt: row.created_at || null,
+    badgeLabel: `${firstName} - ${shortTypeTitle}${statusSuffix}`,
+  };
+}
+
+/**
+ * Counts inclusive calendar days between `startDate` and `endDate` (`YYYY-MM-DD`).
+ * When `filterYear` is provided, follows `EXTRACT(YEAR FROM start_date) = filterYear`
+ * so quotas reset cleanly every January 1st (`1 Januari`).
+ */
+export function countInclusiveLeaveDays(
+  startDate: string,
+  endDate?: string | null
+): number {
+  const s = new Date(`${(startDate || '').slice(0, 10)}T00:00:00Z`);
+  const e = new Date(`${(endDate || startDate || '').slice(0, 10)}T00:00:00Z`);
+  if (Number.isNaN(s.getTime()) || Number.isNaN(e.getTime()) || e < s) return 0;
+  return Math.round((e.getTime() - s.getTime()) / 86_400_000) + 1;
+}
+
+export interface EmployeeLeaveQuotaSummary {
+  year: number;
+  nextResetLabel: string;
+  annualQuotaTotal: number;
+  annualUsedDays: number;
+  annualApprovedDays: number;
+  annualPendingDays: number;
+  annualRemainingDays: number;
+  sickWithoutLetterTotal: number;
+  sickWithoutLetterUsedDays: number;
+  sickWithoutLetterRemainingDays: number;
+  sickWithLetterDays: number;
+  urgentLeaveDays: number;
+  lateExcuseCount: number;
+}
+
+export function doesLeaveBelongToEmployee(
+  lv: LeaveRecordItem,
+  employee: Pick<StaffMemberRecord, 'staffId' | 'name' | 'email'>
+): boolean {
+  const empId = (employee.staffId || '').trim().toLowerCase();
+  const empEmail = (employee.email || '').trim().toLowerCase();
+  const empName = (employee.name || '').trim().toLowerCase();
+  const lvId = (lv.staffId || '').trim().toLowerCase();
+  const lvEmail = (lv.staffEmail || '').trim().toLowerCase();
+  const lvName = (lv.staffName || '').trim().toLowerCase();
+
+  if (empId && lvId && empId === lvId) return true;
+  if (empEmail && lvEmail && empEmail === lvEmail) return true;
+  if (empName && lvName && empName === lvName) return true;
+  return false;
+}
+
+/**
+ * Computes annual leave & sick-without-doctor-note quotas for `targetYear`
+ * (`EXTRACT(YEAR FROM start_date) = targetYear`), automatically resetting every 1 January.
+ * - `ANNUAL_LEAVE`: 12 days/year (counts both APPROVED and PENDING to prevent over-booking).
+ * - `SICK` without doctor's letter: 3 days/year (NEVER deducts from ANNUAL_LEAVE!).
+ * - `SICK` WITH doctor's letter: Unlimited (follows doctor's note, NEVER deducts from 3-day or 12-day quotas).
+ * - `URGENT_LEAVE` & `LATE`: Unlimited (NEVER deducts from ANNUAL_LEAVE!).
+ */
+export function calculateEmployeeLeaveQuota(
+  leaves: LeaveRecordItem[],
+  employee: Pick<StaffMemberRecord, 'staffId' | 'name' | 'email'>,
+  targetYear: number = new Date().getFullYear()
+): EmployeeLeaveQuotaSummary {
+  let annualApprovedDays = 0;
+  let annualPendingDays = 0;
+  let sickWithoutLetterUsedDays = 0;
+  let sickWithLetterDays = 0;
+  let urgentLeaveDays = 0;
+  let lateExcuseCount = 0;
+
+  for (const lv of leaves) {
+    if (!doesLeaveBelongToEmployee(lv, employee)) continue;
+
+    const approval: LeaveRequestApprovalStatus =
+      lv.approvalStatus ||
+      (lv.status === 'Rejected'
+        ? 'REJECTED'
+        : lv.status === 'Pending'
+        ? 'PENDING'
+        : 'APPROVED');
+    if (approval === 'REJECTED') continue;
+
+    // Reset rule: EXTRACT(YEAR FROM start_date) = current_year
+    const startYear = Number((lv.startDate || '').slice(0, 4));
+    if (startYear !== targetYear) continue;
+
+    const reqType: LeaveRequestTypeCode =
+      lv.requestType ||
+      (lv.leaveType === 'Izin Sakit'
+        ? 'SICK'
+        : lv.leaveType === 'Izin Khusus'
+        ? 'URGENT_LEAVE'
+        : lv.leaveType === 'Izin Telat'
+        ? 'LATE'
+        : lv.leaveType === 'Cuti Bersama'
+        ? 'URGENT_LEAVE'
+        : 'ANNUAL_LEAVE');
+
+    const days = countInclusiveLeaveDays(lv.startDate, lv.endDate);
+
+    if (reqType === 'ANNUAL_LEAVE') {
+      if (approval === 'APPROVED') annualApprovedDays += days;
+      else annualPendingDays += days;
+    } else if (reqType === 'SICK') {
+      const withDoc = detectSickWithDoctorNote({
+        hasDoctorNote: lv.hasDoctorNote,
+        reason: lv.reason,
+        attachmentUrl: lv.attachmentUrl,
+      });
+      if (withDoc) {
+        sickWithLetterDays += days;
+      } else {
+        sickWithoutLetterUsedDays += days;
+      }
+    } else if (reqType === 'URGENT_LEAVE') {
+      urgentLeaveDays += days;
+    } else if (reqType === 'LATE') {
+      lateExcuseCount += 1;
+    }
+  }
+
+  const annualUsedDays = annualApprovedDays + annualPendingDays;
+  return {
+    year: targetYear,
+    nextResetLabel: `Reset otomatis 1 Jan ${targetYear + 1}`,
+    annualQuotaTotal: ANNUAL_LEAVE_QUOTA_DAYS,
+    annualUsedDays,
+    annualApprovedDays,
+    annualPendingDays,
+    annualRemainingDays: Math.max(0, ANNUAL_LEAVE_QUOTA_DAYS - annualUsedDays),
+    sickWithoutLetterTotal: SICK_WITHOUT_LETTER_QUOTA_DAYS,
+    sickWithoutLetterUsedDays,
+    sickWithoutLetterRemainingDays: Math.max(
+      0,
+      SICK_WITHOUT_LETTER_QUOTA_DAYS - sickWithoutLetterUsedDays
+    ),
+    sickWithLetterDays,
+    urgentLeaveDays,
+    lateExcuseCount,
+  };
+}
+
+export interface PayrollPeriodLeaveUsage {
+  startDate: string;
+  endDate: string;
+  urgentDays: number;
+  lateCount: number;
+}
+
+/**
+ * Calculates an employee's `URGENT_LEAVE` days and `LATE` request count
+ * strictly within the given payroll cycle `[startDate, endDate]` (defaulting to the active payroll cycle),
+ * counting only `PENDING` and `APPROVED` requests (`REJECTED` requests are excluded).
+ */
+export function calculateLeaveUsageForPayrollPeriod(
+  leaves: LeaveRecordItem[],
+  employee: Pick<StaffMemberRecord, 'staffId' | 'name' | 'email'>,
+  periodRange?: { startDate: string; endDate: string }
+): PayrollPeriodLeaveUsage {
+  const effectiveRange =
+    periodRange && periodRange.startDate && periodRange.endDate
+      ? periodRange
+      : getActivePayrollCycle(new Date());
+  const pStart = effectiveRange.startDate.slice(0, 10);
+  const pEnd = effectiveRange.endDate.slice(0, 10);
+
+  let urgentDays = 0;
+  let lateCount = 0;
+
+  for (const lv of leaves) {
+    if (!doesLeaveBelongToEmployee(lv, employee)) continue;
+
+    const approval: LeaveRequestApprovalStatus =
+      lv.approvalStatus ||
+      (lv.status === 'Rejected'
+        ? 'REJECTED'
+        : lv.status === 'Pending'
+        ? 'PENDING'
+        : 'APPROVED');
+    if (approval === 'REJECTED') continue;
+
+    const reqType: LeaveRequestTypeCode =
+      lv.requestType ||
+      (lv.leaveType === 'Izin Sakit'
+        ? 'SICK'
+        : lv.leaveType === 'Izin Khusus'
+        ? 'URGENT_LEAVE'
+        : lv.leaveType === 'Izin Telat'
+        ? 'LATE'
+        : lv.leaveType === 'Cuti Bersama'
+        ? 'URGENT_LEAVE'
+        : 'ANNUAL_LEAVE');
+
+    const lvStart = (lv.startDate || '').slice(0, 10);
+    const lvEnd = (lv.endDate || lv.startDate || '').slice(0, 10);
+    if (!lvStart) continue;
+
+    if (reqType === 'URGENT_LEAVE') {
+      const overlapStart = lvStart > pStart ? lvStart : pStart;
+      const overlapEnd = lvEnd < pEnd ? lvEnd : pEnd;
+      if (overlapStart <= overlapEnd) {
+        urgentDays += countInclusiveLeaveDays(overlapStart, overlapEnd);
+      }
+    } else if (reqType === 'LATE') {
+      if (lvStart >= pStart && lvStart <= pEnd) {
+        lateCount += 1;
+      }
+    }
+  }
+
+  return {
+    startDate: pStart,
+    endDate: pEnd,
+    urgentDays,
+    lateCount,
+  };
+}
+
+export function validateLeaveRequestSubmission(params: {
+  employee: Pick<StaffMemberRecord, 'staffId' | 'name' | 'email'>;
+  existingLeaves: LeaveRecordItem[];
+  requestType: LeaveRequestTypeCode;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  hasDoctorNote?: boolean;
+  estimatedArrivalTime?: string;
+  hasAttachment: boolean;
+}): { valid: boolean; error?: string; requestedDays: number } {
+  const startClean = (params.startDate || '').trim();
+  const endClean =
+    params.requestType === 'LATE'
+      ? startClean
+      : (params.endDate || params.startDate || '').trim();
+
+  if (!startClean || !endClean) {
+    return { valid: false, error: 'Tanggal mulai dan selesai wajib diisi.', requestedDays: 0 };
+  }
+  if (endClean < startClean) {
+    return {
+      valid: false,
+      error: 'Tanggal selesai tidak boleh lebih awal dari tanggal mulai.',
+      requestedDays: 0,
+    };
+  }
+  if (!params.reason || !params.reason.trim()) {
+    return { valid: false, error: 'Alasan pengajuan wajib diisi dengan jelas.', requestedDays: 0 };
+  }
+
+  const requestedDays = countInclusiveLeaveDays(startClean, endClean);
+  const reqYear = Number(startClean.slice(0, 4)) || new Date().getFullYear();
+  const quota = calculateEmployeeLeaveQuota(
+    params.existingLeaves,
+    params.employee,
+    reqYear
+  );
+
+  if (params.requestType === 'ANNUAL_LEAVE') {
+    if (requestedDays > quota.annualRemainingDays) {
+      return {
+        valid: false,
+        error: `Pengajuan Cuti Tahunan (${requestedDays} hari) melebihi sisa jatah cuti tahun ${reqYear} Anda (${quota.annualRemainingDays} / ${quota.annualQuotaTotal} hari tersisa).`,
+        requestedDays,
+      };
+    }
+    return { valid: true, requestedDays };
+  }
+
+  if (params.requestType === 'SICK') {
+    if (params.hasDoctorNote) {
+      if (!params.hasAttachment) {
+        return {
+          valid: false,
+          error: 'Wajib mengunggah foto / dokumen Surat Dokter untuk opsi Sakit dengan Surat Dokter.',
+          requestedDays,
+        };
+      }
+      return { valid: true, requestedDays };
+    }
+    if (requestedDays > quota.sickWithoutLetterRemainingDays) {
+      return {
+        valid: false,
+        error: `Pengajuan Sakit tanpa surat dokter (${requestedDays} hari) melebihi sisa jatah tahun ${reqYear} (${quota.sickWithoutLetterRemainingDays} / ${quota.sickWithoutLetterTotal} hari tersisa). Silakan pilih opsi "Melampirkan Surat Dokter" jika durasi lebih panjang.`,
+        requestedDays,
+      };
+    }
+    return { valid: true, requestedDays };
+  }
+
+  if (params.requestType === 'URGENT_LEAVE') {
+    if (!params.hasAttachment) {
+      return {
+        valid: false,
+        error: 'Izin Tidak Masuk Urgent / Khusus wajib melampirkan foto / bukti pendukung.',
+        requestedDays,
+      };
+    }
+    return { valid: true, requestedDays };
+  }
+
+  if (params.requestType === 'LATE') {
+    if (!params.estimatedArrivalTime || !params.estimatedArrivalTime.trim()) {
+      return {
+        valid: false,
+        error: 'Estimasi jam tiba di kantor wajib diisi untuk pengajuan Izin Datang Telat.',
+        requestedDays: 1,
+      };
+    }
+    if (!params.hasAttachment) {
+      return {
+        valid: false,
+        error: 'Wajib mengunggah screenshot bukti izin WhatsApp untuk pengajuan Izin Datang Telat.',
+        requestedDays: 1,
+      };
+    }
+    return { valid: true, requestedDays: 1 };
+  }
+
+  return { valid: true, requestedDays };
+}
+
+/**
+ * Leave Approval RBAC: Strictly restricted to Finance Division (e.g. Ita / Erlita, Novita)
+ * and Executive Ibu Hilda (`hilda.futari@gmail.com` / `Founder & CEO` / `Executive`).
+ */
+export function getLeaveApproverRole(
+  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
+): 'FINANCE' | 'EXEC' | null {
+  if (!user) return null;
+  const email = (user.email || '').trim().toLowerCase();
+  const name = (user.name || '').trim().toLowerCase();
+  const role = (user.role || '').trim().toLowerCase();
+  const div = String(user.division || '').trim().toLowerCase();
+  const divLabel = (user.divisionLabel || '').trim().toLowerCase();
+
+  const isFinance =
+    role === 'finance' ||
+    div === 'finance' ||
+    div === 'admin_finance' ||
+    divLabel.includes('finance') ||
+    email === 'erlita.futari@gmail.com' ||
+    email === 'novita.futari@gmail.com';
+  if (isFinance) return 'FINANCE';
+
+  const isHildaExec =
+    email === 'hilda.futari@gmail.com' ||
+    email === 'hildasari@futari.id' ||
+    name === 'hilda' ||
+    name.includes('hildasari') ||
+    role === 'executive' ||
+    role === 'founder & ceo' ||
+    role.includes('ceo');
+  if (isHildaExec) return 'EXEC';
+
+  return null;
+}
+
+export function canApproveLeaveRequests(
+  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
+): boolean {
+  return getLeaveApproverRole(user) !== null;
+}
+
+/**
+ * Applies non-rejected (`PENDING` & `APPROVED`) `leave_requests` onto raw `AttendanceRecord[]`
+ * across any set of employees so that:
+ * - `'LATE'` check-ins immediately have `lateMinutes = 0` and `mode = 'WFO · Izin Telat'` (never counted as Telat!)
+ * - `'ANNUAL_LEAVE'`, `'SICK'`, `'URGENT_LEAVE'` logs have `lateMinutes = 0` and show their respective status.
+ */
+export function applyLeaveProtectionToAttendanceLogs(
+  logs: AttendanceRecord[],
+  leaves: LeaveRecordItem[]
+): AttendanceRecord[] {
+  if (!logs || logs.length === 0) return logs;
+  if (!leaves || leaves.length === 0) {
+    // Still ensure actual checkInTime late minutes are accurate on raw logs
+    return logs.map((l) =>
+      /^\d{2}:\d{2}$/.test(l.checkInTime || '') && typeof l.lateMinutes !== 'number'
+        ? { ...l, lateMinutes: calculateLateMinutes(l.checkInTime) }
+        : l
+    );
+  }
+
+  return logs.map((log) => {
+    const logStaffId = (log.staffId || '').trim().toLowerCase();
+    const logEmail = (log.email || '').trim().toLowerCase();
+    const logName = (log.staffName || '').trim().toLowerCase();
+
+    const matchingForDate = leaves.filter((lv) => {
+      if (log.date < lv.startDate || log.date > (lv.endDate || lv.startDate)) {
+        return false;
+      }
+      const lvId = (lv.staffId || '').trim().toLowerCase();
+      const lvEmail = (lv.staffEmail || '').trim().toLowerCase();
+      const lvName = (lv.staffName || '').trim().toLowerCase();
+      return (
+        (logStaffId && lvId && logStaffId === lvId) ||
+        (logEmail && lvEmail && logEmail === lvEmail) ||
+        (logName && lvName && logName === lvName)
+      );
+    });
+
+    if (matchingForDate.length === 0) return log;
+
+    // Prefer an active (APPROVED / PENDING) request if present; otherwise handle REJECTED
+    const activeLeave = matchingForDate.find((lv) => {
+      const st =
+        lv.approvalStatus ||
+        (lv.status === 'Rejected'
+          ? 'REJECTED'
+          : lv.status === 'Pending'
+          ? 'PENDING'
+          : 'APPROVED');
+      return st !== 'REJECTED';
+    });
+
+    if (activeLeave) {
+      const reqType: LeaveRequestTypeCode =
+        activeLeave.requestType ||
+        (activeLeave.leaveType === 'Izin Sakit'
+          ? 'SICK'
+          : activeLeave.leaveType === 'Izin Khusus'
+          ? 'URGENT_LEAVE'
+          : activeLeave.leaveType === 'Izin Telat'
+          ? 'LATE'
+          : 'ANNUAL_LEAVE');
+      const approvalSt: LeaveRequestApprovalStatus =
+        activeLeave.approvalStatus ||
+        (activeLeave.status === 'Pending' ? 'PENDING' : 'APPROVED');
+
+      if (reqType === 'LATE') {
+        return {
+          ...log,
+          mode: 'Izin Telat' as any,
+          lateMinutes: 0,
+          leaveAttachmentUrl:
+            activeLeave.attachmentUrl || log.leaveAttachmentUrl,
+          leaveRequestType: 'LATE',
+          leaveApprovalStatus: approvalSt,
+          isRejectedLeave: false,
+        };
+      }
+
+      const conciseStatus =
+        reqType === 'ANNUAL_LEAVE'
+          ? 'OFF / CUTI'
+          : reqType === 'SICK'
+          ? 'Sakit'
+          : 'Izin Urgent';
+      return {
+        ...log,
+        mode: conciseStatus as any,
+        lateMinutes: 0,
+        leaveAttachmentUrl:
+          activeLeave.attachmentUrl || log.leaveAttachmentUrl,
+        leaveRequestType: reqType,
+        leaveApprovalStatus: approvalSt,
+        isRejectedLeave: false,
+      };
+    }
+
+    // All matching requests on this date were REJECTED -> recompute actual late duration from checkInTime!
+    const rejectedLeave = matchingForDate[0];
+    const hasRealCheckIn = /^\d{2}:\d{2}$/.test(log.checkInTime || '');
+    const actualLateMinutes = hasRealCheckIn
+      ? calculateLateMinutes(log.checkInTime)
+      : log.lateMinutes;
+    const rawMode: 'WFO' | 'WFE' =
+      log.initialMode === 'WFE' || String(log.mode).startsWith('WFE')
+        ? 'WFE'
+        : 'WFO';
+    return {
+      ...log,
+      mode: hasRealCheckIn ? rawMode : ('Alpa' as any),
+      lateMinutes: hasRealCheckIn ? actualLateMinutes : 0,
+      leaveAttachmentUrl:
+        rejectedLeave.attachmentUrl || log.leaveAttachmentUrl,
+      leaveRequestType: rejectedLeave.requestType,
+      leaveApprovalStatus: 'REJECTED',
+      isRejectedLeave: true,
+    };
+  });
+}
+
+// ============================================================================
+// MODUL 2: VEHICLE BOOKING APPROVAL & FULL OVERRIDE (KHUSUS PAK RIO & NUGI)
+// ============================================================================
+
+const EXCLUSIVE_VEHICLE_APPROVER_EMAILS = new Set([
+  'rio.futari@gmail.com',
+  'rio@futari.id',
+  'rio.antoni@futari.id',
+  'nuginugroho2005@gmail.com',
+  'nugi@futari.id',
+  'nugi.futari@gmail.com',
+]);
+
+const EXCLUSIVE_VEHICLE_APPROVER_NAMES = new Set([
+  'rio',
+  'm rio antoni',
+  'm. rio antoni',
+  'rio antoni',
+  'pak rio',
+  'nugi nugroho',
+  'nugi',
+]);
+
+/**
+ * STRICT EXCLUSIVE FLEET APPROVER CHECK (`isVehicleApprover`):
+ * Returns `true` ONLY for Pak Rio and Nugi Nugroho matched by account email or exact name.
+ * All other divisions, executives, finance, and admins return `false`.
+ */
+export function isVehicleApprover(
+  user: Pick<StaffMemberRecord, 'name' | 'email'> | null | undefined
+): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  if (email && EXCLUSIVE_VEHICLE_APPROVER_EMAILS.has(email)) return true;
+
+  const nameNorm = (user.name || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return EXCLUSIVE_VEHICLE_APPROVER_NAMES.has(nameNorm);
+}
+
+/**
+ * Checks whether a proposed `[startIso, endIso)` interval conflicts with any existing
+ * non-`REJECTED` booking on the same vehicle unit.
+ */
+export function findVehicleBookingConflict(params: {
+  bookings: CalendarEventItem[];
+  vehicleLabel: string;
+  startIso: string;
+  endIso: string;
+  excludeBookingId?: string;
+}): CalendarEventItem | null {
+  const cleanVehicle = (params.vehicleLabel || '').trim().toLowerCase();
+  if (!cleanVehicle) return null;
+
+  const startMs = new Date(params.startIso).getTime();
+  const endMs = new Date(params.endIso).getTime();
+  if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
+    return null;
+  }
+
+  for (const b of params.bookings) {
+    if (b.eventType !== 'Booking Mobil Operasional') continue;
+    if (params.excludeBookingId && b.id === params.excludeBookingId) continue;
+    if (b.approval_status === 'REJECTED') continue;
+
+    const bVehicle = (b.vehicle || b.vehicleName || '').trim().toLowerCase();
+    if (!bVehicle || bVehicle !== cleanVehicle) continue;
+
+    const bStart = new Date(
+      b.start_time || `${b.startDate}T09:00:00`
+    ).getTime();
+    const bEnd = new Date(
+      b.end_time || `${b.endDate || b.startDate}T17:00:00`
+    ).getTime();
+    if (Number.isNaN(bStart) || Number.isNaN(bEnd)) continue;
+
+    if (startMs < bEnd && endMs > bStart) {
+      return b;
+    }
+  }
+  return null;
+}
+
+/**
+ * Builds a pre-formatted 1-click WhatsApp share URL (`https://wa.me/?text=...`)
+ * notifying a borrower of approval status or emergency schedule/vehicle override.
+ */
+export function buildVehicleBookingWhatsAppUrl(
+  booking: CalendarEventItem
+): string {
+  const statusLabel =
+    booking.approval_status === 'APPROVED'
+      ? 'APPROVED (Disetujui)'
+      : booking.approval_status === 'REJECTED'
+      ? 'REJECTED (Ditolak)'
+      : 'PENDING (Menunggu Approval)';
+  const vehicleStr = booking.vehicle || booking.vehicleName || '-';
+  const schedStr =
+    booking.start_time && booking.end_time
+      ? `${formatBookingTimestamptzLabel(booking.start_time)} s/d ${formatBookingTimestamptzLabel(
+          booking.end_time
+        )}`
+      : `${booking.startDate} s/d ${booking.endDate} (${booking.timeSlot || '-'})`;
+  const destStr = booking.destination_name || booking.location || '-';
+
+  const lines = [
+    `*Update Booking Mobil Operasional — Futari Portal*`,
+    `Peminjam: ${booking.picName || booking.email || '-'}`,
+    `Status: *${statusLabel}*`,
+    `Unit Mobil: *${vehicleStr}*`,
+    `Jadwal: ${schedStr}`,
+    `Keperluan: ${booking.purpose || booking.title || '-'}`,
+    `Tujuan: ${destStr}`,
+  ];
+  if (booking.destination_maps_url) {
+    lines.push(`Maps: ${booking.destination_maps_url}`);
+  }
+  if (booking.admin_override_note) {
+    lines.push(
+      `Catatan Penyesuaian (${booking.last_modified_by || 'Fleet Approver'}): _${
+        booking.admin_override_note
+      }_`
+    );
+  }
+  return `https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`;
 }

@@ -37,8 +37,13 @@ import {
   getGlassSurfaceClasses,
   COMPANY_DIVISIONS,
   syncAttendanceLogsWithLeave,
+  applyLeaveProtectionToAttendanceLogs,
+  formatOfficialAttendanceStatus,
+  formatAttendanceJamInWithLate,
+  getAttendanceJobDescription,
   toJakartaDateKey,
 } from '../utils/futariLogic';
+import { LeaveApprovalPanel } from './LeaveQuotaAndRequestWidgets';
 
 interface TeamAttendanceDashboardTabProps {
   currentUser: StaffMemberRecord;
@@ -76,6 +81,11 @@ interface TeamAttendanceDashboardTabProps {
   isDark: boolean;
   leaveRecords?: LeaveRecordItem[];
   calendarEvents?: CalendarEventItem[];
+  onReviewLeaveRequest?: (
+    leaveId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => Promise<void>;
 }
 
 export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProps> = ({
@@ -98,6 +108,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
   isDark,
   leaveRecords = [],
   calendarEvents = [],
+  onReviewLeaveRequest,
 }) => {
   const [selectedDivision, setSelectedDivision] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -250,17 +261,17 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
   );
 
   // Period-filtered attendance logs strictly scoped to selected payroll cycle / custom date range
-  const periodFilteredAttendanceLogs = useMemo(
-    () =>
-      periodRangeArg
-        ? filterAttendanceLogsByDateRange(
-            attendanceLogs,
-            periodRangeArg.startDate,
-            periodRangeArg.endDate
-          )
-        : attendanceLogs,
-    [attendanceLogs, periodRangeArg]
-  );
+  // Protected by non-rejected leave_requests (so PENDING/APPROVED 'LATE' has 0 lateMinutes & 'Izin Telat')
+  const periodFilteredAttendanceLogs = useMemo(() => {
+    const ranged = periodRangeArg
+      ? filterAttendanceLogsByDateRange(
+          attendanceLogs,
+          periodRangeArg.startDate,
+          periodRangeArg.endDate
+        )
+      : attendanceLogs;
+    return applyLeaveProtectionToAttendanceLogs(ranged, leaveRecords);
+  }, [attendanceLogs, periodRangeArg, leaveRecords]);
 
   // Dynamically computed attendance logs (Regular Hours vs Overtime >= 20:00) strictly scoped to currently visible filtered rows & selected period
   const exportableLogs = useMemo(
@@ -606,6 +617,17 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
           </div>
         </div>
       </div>
+
+      {/* Exclusive Leave Approval Panel for Finance Division & Executive (Ibu Hilda) */}
+      {onReviewLeaveRequest && (
+        <LeaveApprovalPanel
+          currentUser={currentUser}
+          staffList={staffList}
+          leaves={leaveRecords}
+          onReviewLeaveRequest={onReviewLeaveRequest}
+          isDark={isDark}
+        />
+      )}
 
       {/* Filter Bar & Team Roster / Attendance Table */}
       <div className={`p-3.5 sm:p-5 md:p-6 rounded-2xl ${surfaceCard} space-y-3 md:space-y-4`}>
@@ -992,54 +1014,105 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                   </div>
 
                   <div className="overflow-x-auto rounded-xl border border-slate-800/80">
-                    <table className="w-full text-left border-collapse text-xs min-w-[620px]">
+                    <table className="w-full text-left border-collapse text-xs min-w-[700px]">
                       <thead>
                         <tr className="bg-slate-950 text-slate-300 border-b border-slate-800 font-mono text-[11px] uppercase tracking-wider">
                           <th className="py-2.5 px-3 font-semibold">Tanggal</th>
-                          <th className="py-2.5 px-3 font-semibold">Mode</th>
-                          <th className="py-2.5 px-3 font-semibold">Check-In / Out</th>
-                          <th className="py-2.5 px-3 font-semibold text-right">Jam Reguler</th>
+                          <th className="py-2.5 px-3 font-semibold">Status</th>
+                          <th className="py-2.5 px-3 font-semibold">Jam In &amp; Out</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">Jam Kerja</th>
                           <th className="py-2.5 px-3 font-semibold text-right">Lembur (≥ 20:00)</th>
-                          <th className="py-2.5 px-3 font-semibold">Catatan / Jobdesk</th>
+                          <th className="py-2.5 px-3 font-semibold">Deskripsi / Keterangan Izin</th>
+                          <th className="py-2.5 px-3 font-semibold">Foto &amp; Bukti</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-800/60">
                         {detailMemberLogs.length > 0 ? (
-                          detailMemberLogs.map((log) => (
-                            <tr key={log.id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
-                              <td className="py-2.5 px-3 font-mono">{log.date}</td>
-                              <td className="py-2.5 px-3">
-                                <span
-                                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                                    log.mode === 'WFO'
-                                      ? 'bg-emerald-500/20 text-emerald-400'
-                                      : 'bg-[#00B4D8]/20 text-[#00B4D8]'
-                                  }`}
-                                >
-                                  {log.mode}
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 font-mono tabular-nums">
-                                <span className="text-emerald-400 font-semibold">{log.checkInTime}</span>
-                                <span className="text-slate-500 mx-1">→</span>
-                                <span className="text-slate-300">{log.checkOutTime || '-'}</span>
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#00B4D8]">
-                                {log.regularHours ?? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime)} Jam
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                                <span className={Number(log.overtimeHours) > 0 ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
-                                  {log.overtimeHours || 0} Jam
-                                </span>
-                              </td>
-                              <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-[200px] truncate" title={log.overtimeNote || log.task_description || '-'}>
-                                {log.overtimeNote || log.task_description || '-'}
-                              </td>
-                            </tr>
-                          ))
+                          detailMemberLogs.map((log) => {
+                            const statusText = formatOfficialAttendanceStatus(log);
+                            const jamInText = formatAttendanceJamInWithLate(log);
+                            const descText = getAttendanceJobDescription(log);
+                            const badgeCls =
+                              statusText === 'Alpa'
+                                ? 'bg-rose-500/20 text-rose-400'
+                                : statusText === 'OFF / CUTI'
+                                ? 'bg-amber-500/20 text-amber-400'
+                                : statusText === 'Sakit'
+                                ? 'bg-purple-500/20 text-purple-300'
+                                : statusText === 'Izin Telat' || statusText === 'Izin Urgent'
+                                ? 'bg-sky-500/20 text-sky-300'
+                                : statusText === 'WFO'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : 'bg-[#00B4D8]/20 text-[#00B4D8]';
+                            return (
+                              <tr key={log.id} className={isDark ? 'hover:bg-slate-800/40' : 'hover:bg-slate-50'}>
+                                <td className="py-2.5 px-3 font-mono whitespace-nowrap">{log.date}</td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold ${badgeCls}`}>
+                                    {statusText}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                                  <span className={log.lateMinutes > 0 ? 'text-rose-400 font-bold' : 'text-emerald-400 font-semibold'}>
+                                    {jamInText}
+                                  </span>
+                                  <span className="text-slate-500 mx-1">→</span>
+                                  <span className="text-slate-300">{log.checkOutTime || '-'}</span>
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#00B4D8] whitespace-nowrap">
+                                  {log.regularHours ?? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime)} Jam
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                  <span className={Number(log.overtimeHours) > 0 ? 'text-emerald-400 font-bold' : 'text-slate-400'}>
+                                    {log.overtimeHours || 0} Jam
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-[220px] break-words" title={descText}>
+                                  {descText}
+                                </td>
+                                <td className="py-2.5 px-3 text-[10px] font-mono whitespace-nowrap">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {log.photoDataUrl && (
+                                      <a
+                                        href={log.photoDataUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-[#00B4D8] hover:underline"
+                                      >
+                                        [Foto In]
+                                      </a>
+                                    )}
+                                    {log.checkOutPhotoUrl && (
+                                      <a
+                                        href={log.checkOutPhotoUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-emerald-400 hover:underline"
+                                      >
+                                        [Foto Out]
+                                      </a>
+                                    )}
+                                    {log.leaveAttachmentUrl && (
+                                      <a
+                                        href={log.leaveAttachmentUrl}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-amber-400 hover:underline"
+                                      >
+                                        [Bukti Izin]
+                                      </a>
+                                    )}
+                                    {!log.photoDataUrl && !log.checkOutPhotoUrl && !log.leaveAttachmentUrl && (
+                                      <span className="text-slate-500">-</span>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })
                         ) : (
                           <tr>
-                            <td colSpan={6} className="py-6 text-center text-slate-400">
+                            <td colSpan={7} className="py-6 text-center text-slate-400">
                               Belum ada data absensi tercatat untuk periode ini.
                             </td>
                           </tr>

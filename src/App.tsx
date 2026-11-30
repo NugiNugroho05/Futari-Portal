@@ -170,6 +170,19 @@ import {
   formatBranchDisplay,
   formatRoomDisplayName,
   syncAttendanceLogsWithLeave,
+  applyLeaveProtectionToAttendanceLogs,
+  formatOfficialAttendanceStatus,
+  formatAttendanceJamInWithLate,
+  encodeAttendancePhotoUrlPair,
+  SupabaseLeaveRequestRow,
+  LeaveRequestTypeCode,
+  VehicleConditionStatus,
+  mapSupabaseLeaveRequestToRecord,
+  encodeLeaveReasonWithSickMode,
+  encodeLeaveAttachmentUrlWithMeta,
+  getLeaveApproverRole,
+  canApproveLeaveRequests,
+  isVehicleApprover,
   BreakModeType,
   normalizeBreakMode,
   formatBreakModeLabel,
@@ -193,9 +206,18 @@ import { LeaveCalendarTab } from './components/LeaveCalendarTab';
 import { ProfileTab } from './components/ProfileTab';
 import { UserManagementTab } from './components/UserManagementTab';
 import { SopManagementTab } from './components/SopManagementTab';
-import { FleetManagementTab } from './components/FleetManagementTab';
+import {
+  FleetManagementTab,
+  VehicleCrudPayload,
+  EmergencyRescheduleOptions,
+} from './components/FleetManagementTab';
 import { TasksManagementTab } from './components/TasksManagementTab';
 import { TeamAttendanceDashboardTab } from './components/TeamAttendanceDashboardTab';
+import {
+  LeaveQuotaSummaryWidget,
+  LeaveRequestModal,
+  LeaveSubmissionPayload,
+} from './components/LeaveQuotaAndRequestWidgets';
 
 type NavTab =
   | 'home'
@@ -426,6 +448,9 @@ export default function App() {
   const [pendingCheckOutLogId, setPendingCheckOutLogId] = useState<string | null>(
     null
   );
+  const [clockOutPhotoFile, setClockOutPhotoFile] = useState<File | null>(null);
+  const [clockOutPhotoPreviewUrl, setClockOutPhotoPreviewUrl] = useState<string>('');
+  const [isSubmittingClockOut, setIsSubmittingClockOut] = useState<boolean>(false);
 
   // WIPE ALL TRANSACTIONAL MOCK DATA (BLANK SLATE FOR FIELD TEST):
   // Initial states for `attendanceRecords` (`attendanceLogs`), `pettyCashEvents` (`eventsList` & `pettyCashList`),
@@ -526,6 +551,13 @@ export default function App() {
   const [leaveRecords, setLeaveRecords] = useState<LeaveRecordItem[]>(
     INITIAL_LEAVE_RECORDS
   );
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState<boolean>(false);
+  const [leaveModalPresetType, setLeaveModalPresetType] =
+    useState<LeaveRequestTypeCode>('ANNUAL_LEAVE');
+  const openLeaveModalWithType = (preset: LeaveRequestTypeCode = 'ANNUAL_LEAVE') => {
+    setLeaveModalPresetType(preset);
+    setIsLeaveModalOpen(true);
+  };
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>(
     INITIAL_CALENDAR_EVENTS
   );
@@ -691,7 +723,7 @@ export default function App() {
     }
   };
 
-  // Fetch vehicles directly from Supabase `vehicles` table (id, name, plate_number, status)
+  // Fetch vehicles directly from Supabase `vehicles` table (id, name, plate_number, status, condition_status, image_url, trouble_note)
   const fetchVehiclesFromSupabase = async () => {
     try {
       const { data, error } = await supabase
@@ -706,12 +738,37 @@ export default function App() {
           licensePlate: row.plate_number || '-',
           status: (row.status as FleetVehicleStatus) || 'Tersedia',
           branch: 'JKT',
-          notes: 'Unit armada operasional Futari',
+          notes: row.trouble_note || 'Unit armada operasional Futari',
+          image_url: row.image_url || null,
+          condition_status:
+            String(row.condition_status || '').toUpperCase() === 'TROUBLE'
+              ? 'TROUBLE'
+              : 'AVAILABLE',
+          trouble_note: row.trouble_note || null,
         }));
         setFleetVehicles(mappedVehicles);
       }
     } catch {
       // Preserve current state if offline or table is empty
+    }
+  };
+
+  // Fetch leave, sick, urgent & late requests from Supabase `leave_requests` table
+  const fetchLeaveRequestsFromSupabase = async () => {
+    try {
+      const { data, error } = await supabase
+        .from('leave_requests')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (!error && Array.isArray(data)) {
+        const mapped = (data as SupabaseLeaveRequestRow[]).map((row) =>
+          mapSupabaseLeaveRequestToRecord(row, staffList)
+        );
+        setLeaveRecords(mapped);
+      }
+    } catch {
+      // Preserve current state if offline
     }
   };
 
@@ -991,6 +1048,15 @@ export default function App() {
     }
     if (
       isAuthenticated ||
+      activeTab === 'home' ||
+      activeTab === 'attendance' ||
+      activeTab === 'team_attendance' ||
+      activeTab === 'leave'
+    ) {
+      fetchLeaveRequestsFromSupabase();
+    }
+    if (
+      isAuthenticated ||
       activeTab === 'fleet' ||
       activeTab === 'leave'
     ) {
@@ -1026,6 +1092,38 @@ export default function App() {
       supabase.removeChannel(attendanceChannel);
     };
   }, [staffList, currentUser.email]);
+
+  // Realtime subscription to `leave_requests`, `vehicle_bookings`, and `vehicles` in Supabase
+  useEffect(() => {
+    const leaveAndFleetChannel = supabase
+      .channel('portal-leave-and-fleet-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'leave_requests' },
+        () => {
+          fetchLeaveRequestsFromSupabase();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'vehicle_bookings' },
+        () => {
+          fetchVehicleBookingsFromSupabase();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'vehicles' },
+        () => {
+          fetchVehiclesFromSupabase();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(leaveAndFleetChannel);
+    };
+  }, [staffList]);
 
   // Realtime subscription to `chat_messages` table in Supabase
   useEffect(() => {
@@ -1312,7 +1410,7 @@ export default function App() {
     [selectedAttendancePeriod.startDate, selectedAttendancePeriod.endDate]
   );
 
-  // Strictly Filtered Attendance Logs for the logged-in user (Global or Team RBAC + Selected Payroll Cycle enforced)
+  // Strictly Filtered Attendance Logs for the logged-in user (Global or Team RBAC + Selected Payroll Cycle + Leave/Late Protection enforced)
   const privateUserAttendanceLogs = useMemo(() => {
     const rbacScoped = filterAttendanceLogsForUser(
       currentUser,
@@ -1320,18 +1418,34 @@ export default function App() {
       targetAttendanceEmployee.staffId,
       staffList
     );
-    return filterAttendanceLogsByDateRange(
+    const ranged = filterAttendanceLogsByDateRange(
       rbacScoped,
       selectedAttendancePeriod.startDate,
       selectedAttendancePeriod.endDate
     );
+    const protectedRanged = applyLeaveProtectionToAttendanceLogs(
+      ranged,
+      leaveRecords
+    );
+    return syncAttendanceLogsWithLeave(
+      protectedRanged,
+      leaveRecords,
+      targetAttendanceEmployee,
+      calendarEvents,
+      {
+        startDate: selectedAttendancePeriod.startDate,
+        endDate: selectedAttendancePeriod.endDate,
+      }
+    );
   }, [
     currentUser,
     attendanceLogs,
-    targetAttendanceEmployee.staffId,
+    targetAttendanceEmployee,
     staffList,
     selectedAttendancePeriod.startDate,
     selectedAttendancePeriod.endDate,
+    leaveRecords,
+    calendarEvents,
   ]);
 
   // Finance Export Totals (Mba Erlita's Request):
@@ -1587,8 +1701,25 @@ export default function App() {
   }, [privateUserAttendanceLogs]);
 
   const companyTotalLateMinutes = useMemo(() => {
+    const protectedAll = applyLeaveProtectionToAttendanceLogs(
+      filterAttendanceLogsByDateRange(
+        attendanceLogs,
+        selectedAttendancePeriod.startDate,
+        selectedAttendancePeriod.endDate
+      ),
+      leaveRecords
+    );
+    if (protectedAll.length > 0) {
+      return protectedAll.reduce((acc, l) => acc + (Number(l.lateMinutes) || 0), 0);
+    }
     return staffList.reduce((acc, s) => acc + s.lateMinutesMonth, 0);
-  }, [staffList]);
+  }, [
+    attendanceLogs,
+    selectedAttendancePeriod.startDate,
+    selectedAttendancePeriod.endDate,
+    leaveRecords,
+    staffList,
+  ]);
 
   const [isAuthSubmitting, setIsAuthSubmitting] = useState<boolean>(false);
 
@@ -3238,6 +3369,8 @@ export default function App() {
     setPendingCheckOutLogId(activeCurrentUserCheckIn?.id || null);
     setOvertimeNoteInput('');
     setOvertimeNoteError('');
+    setClockOutPhotoFile(null);
+    setClockOutPhotoPreviewUrl('');
     setIsOvertimeModalOpen(true);
   };
 
@@ -3251,122 +3384,177 @@ export default function App() {
       return;
     }
 
-    const now = new Date();
-    const exactClockOutTime = formatJakartaTimeHHMM(now);
-    const exactDate = toJakartaDateKey(now);
-    setCheckOutInputTime(exactClockOutTime);
+    setIsSubmittingClockOut(true);
+    try {
+      const now = new Date();
+      const exactClockOutTime = formatJakartaTimeHHMM(now);
+      const exactDate = toJakartaDateKey(now);
+      setCheckOutInputTime(exactClockOutTime);
 
-    const effectiveCheckIn =
-      activeCurrentUserCheckIn?.checkInTime ||
-      checkInInputTime ||
-      exactClockOutTime;
-    const lateMins = calculateLateMinutes(effectiveCheckIn);
-    const overtimeCalc = calculateOvertime(exactClockOutTime);
-    const regHours = calculateRegularWorkingHours(
-      effectiveCheckIn,
-      exactClockOutTime
-    );
+      const effectiveCheckIn =
+        activeCurrentUserCheckIn?.checkInTime ||
+        checkInInputTime ||
+        exactClockOutTime;
+      const lateMins = calculateLateMinutes(effectiveCheckIn);
+      const overtimeCalc = calculateOvertime(exactClockOutTime);
+      const regHours = calculateRegularWorkingHours(
+        effectiveCheckIn,
+        exactClockOutTime
+      );
 
-    const userEmail = (currentUser.email || '').trim().toLowerCase();
-
-    const newLog: AttendanceRecord = {
-      id:
-        pendingCheckOutLogId ||
-        activeCurrentUserCheckIn?.id ||
-        `att_${Date.now()}`,
-      staffId: currentUser.staffId,
-      staffName: currentUser.name,
-      role: currentUser.role,
-      branch: currentUser.branch,
-      email: userEmail,
-      date: activeCurrentUserCheckIn?.date || exactDate,
-      mode: activeCurrentUserCheckIn?.mode || selectedWorkMode,
-      initialMode: activeCurrentUserCheckIn?.initialMode || selectedWorkMode,
-      isHybridTransition: activeCurrentUserCheckIn?.isHybridTransition || false,
-      wfeTransitionTime: activeCurrentUserCheckIn?.wfeTransitionTime,
-      checkInTime: effectiveCheckIn,
-      checkOutTime: exactClockOutTime,
-      regularHours: regHours,
-      lateMinutes: lateMins,
-      overtimeHours: overtimeCalc.overtimeHours,
-      overtimePay: overtimeCalc.overtimePay,
-      overtimeNote: trimmed, // Mandatory Daily Description strictly attached
-      task_description: trimmed,
-      locationWatermark:
-        activeCurrentUserCheckIn?.locationWatermark || capturedWatermark,
-      mapsUri: capturedMapsLinks[0]?.uri,
-      photoDataUrl:
+      const userEmail = (currentUser.email || '').trim().toLowerCase();
+      const baseCheckInPhotoUrl =
         activeCurrentUserCheckIn?.photoDataUrl ||
         capturedPhotoUrl ||
-        undefined,
-      status: 'completed',
-    };
+        undefined;
 
-    setAttendanceLogs((prev) => [
-      newLog,
-      ...prev.filter(
-        (l) =>
-          l.id !== newLog.id &&
-          !(
-            (l.staffId === currentUser.staffId ||
-              (l.email || '').trim().toLowerCase() === userEmail) &&
-            l.status === 'checked_in'
-          )
-      ),
-    ]);
+      // Upload optional Check-Out Timestamp Selfie if provided
+      let uploadedCheckOutPhotoUrl: string | undefined;
+      if (clockOutPhotoFile) {
+        const rawExt = clockOutPhotoFile.name?.split('.').pop()?.toLowerCase();
+        const ext = rawExt && /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'jpg';
+        const outFileName = `${userEmail || 'staff'}-out-${now.getTime()}.${ext}`;
+        const { error: outUpErr } = await supabase.storage
+          .from('attendance_photos')
+          .upload(outFileName, clockOutPhotoFile, {
+            cacheControl: '3600',
+            upsert: true,
+            contentType: clockOutPhotoFile.type || 'image/jpeg',
+          });
+        if (!outUpErr) {
+          const { data: pubOut } = supabase.storage
+            .from('attendance_photos')
+            .getPublicUrl(outFileName);
+          uploadedCheckOutPhotoUrl = pubOut?.publicUrl || clockOutPhotoPreviewUrl || undefined;
+        } else {
+          // Fallback to portal-attachments bucket or local object URL preview
+          const { error: portalUpErr } = await supabase.storage
+            .from('portal-attachments')
+            .upload(`leave-attachments/${outFileName}`, clockOutPhotoFile, {
+              cacheControl: '3600',
+              upsert: true,
+              contentType: clockOutPhotoFile.type || 'image/jpeg',
+            });
+          if (!portalUpErr) {
+            const { data: pubPortal } = supabase.storage
+              .from('portal-attachments')
+              .getPublicUrl(`leave-attachments/${outFileName}`);
+            uploadedCheckOutPhotoUrl = pubPortal?.publicUrl || clockOutPhotoPreviewUrl || undefined;
+          } else {
+            uploadedCheckOutPhotoUrl = clockOutPhotoPreviewUrl || undefined;
+          }
+        }
+      }
 
-    // Update `clock_out_time` and `task_description` on today's active attendance record in Supabase
-    // so Supabase Realtime broadcasts the UPDATE (Clock-Out) event to despawn the 3D avatar across all devices
-    if (userEmail) {
-      try {
-        await supabase
-          .from('attendance')
-          .update({
+      const encodedPhotoUrlForDb = encodeAttendancePhotoUrlPair(
+        baseCheckInPhotoUrl,
+        uploadedCheckOutPhotoUrl
+      );
+
+      const newLog: AttendanceRecord = {
+        id:
+          pendingCheckOutLogId ||
+          activeCurrentUserCheckIn?.id ||
+          `att_${Date.now()}`,
+        staffId: currentUser.staffId,
+        staffName: currentUser.name,
+        role: currentUser.role,
+        branch: currentUser.branch,
+        email: userEmail,
+        date: activeCurrentUserCheckIn?.date || exactDate,
+        mode: activeCurrentUserCheckIn?.mode || selectedWorkMode,
+        initialMode: activeCurrentUserCheckIn?.initialMode || selectedWorkMode,
+        isHybridTransition: activeCurrentUserCheckIn?.isHybridTransition || false,
+        wfeTransitionTime: activeCurrentUserCheckIn?.wfeTransitionTime,
+        checkInTime: effectiveCheckIn,
+        checkOutTime: exactClockOutTime,
+        regularHours: regHours,
+        lateMinutes: lateMins,
+        overtimeHours: overtimeCalc.overtimeHours,
+        overtimePay: overtimeCalc.overtimePay,
+        overtimeNote: trimmed, // Mandatory Daily Description strictly attached
+        task_description: trimmed,
+        locationWatermark:
+          activeCurrentUserCheckIn?.locationWatermark || capturedWatermark,
+        mapsUri: capturedMapsLinks[0]?.uri,
+        photoDataUrl: baseCheckInPhotoUrl,
+        checkOutPhotoUrl: uploadedCheckOutPhotoUrl,
+        status: 'completed',
+      };
+
+      setAttendanceLogs((prev) => [
+        newLog,
+        ...prev.filter(
+          (l) =>
+            l.id !== newLog.id &&
+            !(
+              (l.staffId === currentUser.staffId ||
+                (l.email || '').trim().toLowerCase() === userEmail) &&
+              l.status === 'checked_in'
+            )
+        ),
+      ]);
+
+      // Update `clock_out_time`, `task_description`, and optional Check-Out photo URL on today's active attendance record in Supabase
+      if (userEmail) {
+        try {
+          const updatePayload: Record<string, any> = {
             clock_out_time: now.toISOString(),
             task_description: trimmed,
-          })
-          .ilike('email', userEmail)
-          .is('clock_out_time', null);
-      } catch {
-        // Fallback to local state removal if offline
+          };
+          if (uploadedCheckOutPhotoUrl && encodedPhotoUrlForDb) {
+            updatePayload.photo_url = encodedPhotoUrlForDb;
+          }
+          await supabase
+            .from('attendance')
+            .update(updatePayload)
+            .ilike('email', userEmail)
+            .is('clock_out_time', null);
+        } catch {
+          // Fallback to local state removal if offline
+        }
+        setActiveAttendanceByEmail((prev) => {
+          if (!(userEmail in prev)) return prev;
+          const next = { ...prev };
+          delete next[userEmail];
+          return next;
+        });
+        await fetchAttendanceFromSupabase();
       }
-      setActiveAttendanceByEmail((prev) => {
-        if (!(userEmail in prev)) return prev;
-        const next = { ...prev };
-        delete next[userEmail];
-        return next;
-      });
-      await fetchAttendanceFromSupabase();
-    }
 
-    // Checked-out / offline: automatically remove and hide user's avatar from the 3D Virtual Office
-    setCheckInSuccessData(null);
-    setIsPresent(false);
-    setWalkInStaffId(null);
-    setWalkOutStaffId(currentUser.staffId);
-    if (selectedOfficeStaffId === currentUser.staffId) {
-      setSelectedOfficeStaffId(null);
-    }
-    if (userEmail) {
-      setLocalBreakByEmail((prev) => ({ ...prev, [userEmail]: 'none' }));
-    }
-    setIsBreakMenuOpen(false);
-    persistBreakStatusToSupabase(currentUser, 'none');
-    setCurrentUserProfile((prev) =>
-      prev
-        ? { ...prev, workMode: 'OFFLINE', checkInTime: '-', breakStatus: 'none' }
-        : prev
-    );
-    setStaffList((prev) =>
-      prev.map((s) =>
-        s.staffId === currentUser.staffId
-          ? { ...s, workMode: 'OFFLINE', checkInTime: '-', breakStatus: 'none' }
-          : s
-      )
-    );
+      // Checked-out / offline: automatically remove and hide user's avatar from the 3D Virtual Office
+      setCheckInSuccessData(null);
+      setIsPresent(false);
+      setWalkInStaffId(null);
+      setWalkOutStaffId(currentUser.staffId);
+      if (selectedOfficeStaffId === currentUser.staffId) {
+        setSelectedOfficeStaffId(null);
+      }
+      if (userEmail) {
+        setLocalBreakByEmail((prev) => ({ ...prev, [userEmail]: 'none' }));
+      }
+      setIsBreakMenuOpen(false);
+      persistBreakStatusToSupabase(currentUser, 'none');
+      setCurrentUserProfile((prev) =>
+        prev
+          ? { ...prev, workMode: 'OFFLINE', checkInTime: '-', breakStatus: 'none' }
+          : prev
+      );
+      setStaffList((prev) =>
+        prev.map((s) =>
+          s.staffId === currentUser.staffId
+            ? { ...s, workMode: 'OFFLINE', checkInTime: '-', breakStatus: 'none' }
+            : s
+        )
+      );
 
-    setIsOvertimeModalOpen(false);
-    setPendingCheckOutLogId(null);
+      setClockOutPhotoFile(null);
+      setClockOutPhotoPreviewUrl('');
+      setIsOvertimeModalOpen(false);
+      setPendingCheckOutLogId(null);
+    } finally {
+      setIsSubmittingClockOut(false);
+    }
   };
 
   // Toggle helper for multi-selecting "Personel Terlibat / PIC" from the personnel database
@@ -3793,7 +3981,8 @@ export default function App() {
         selectedAttendancePeriod.label,
         targetAttendanceEmployee,
         syncedLogs,
-        isGoogleConnected
+        isGoogleConnected,
+        leaveRecords
       );
       setExportStatusBanner({
         title: result.title,
@@ -3819,7 +4008,8 @@ export default function App() {
         selectedAttendancePeriod.label,
         targetAttendanceEmployee,
         syncedLogs,
-        syncToDocs && isGoogleConnected
+        syncToDocs && isGoogleConnected,
+        leaveRecords
       );
       setExportStatusBanner({
         title: result.title,
@@ -3850,7 +4040,8 @@ export default function App() {
         overridePeriodLabel || selectedAttendancePeriod.label,
         targetEmployee,
         syncedLogs,
-        isGoogleConnected
+        isGoogleConnected,
+        leaveRecords
       );
       setExportStatusBanner({
         title: result.title,
@@ -3881,7 +4072,8 @@ export default function App() {
         overridePeriodLabel || selectedAttendancePeriod.label,
         targetEmployee,
         syncedLogs,
-        isGoogleConnected
+        isGoogleConnected,
+        leaveRecords
       );
       setExportStatusBanner({
         title: result.title,
@@ -3941,20 +4133,185 @@ export default function App() {
 
 
 
-  const handleSubmitLeaveRequest = (
+  const isUuidString = (val?: string | null): boolean =>
+    Boolean(
+      val &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+          val.trim()
+        )
+    );
+
+  const handleCreateLeaveRequestFromModal = async (
+    payload: LeaveSubmissionPayload
+  ) => {
+    const activeAuthUser = await tryGetActiveSessionUser();
+    const validUuid = isUuidString(activeAuthUser?.id)
+      ? activeAuthUser!.id
+      : null;
+
+    const encodedReason = encodeLeaveReasonWithSickMode(
+      payload.reason,
+      payload.requestType,
+      payload.hasDoctorNote
+    );
+    const encodedAttachment = encodeLeaveAttachmentUrlWithMeta(
+      payload.attachmentUrl || null,
+      {
+        email: currentUser.email,
+        hasDoctorNote: payload.hasDoctorNote,
+      }
+    );
+
+    const dbRow = {
+      user_id: validUuid,
+      employee_name: currentUser.name,
+      division: currentUser.divisionLabel || String(currentUser.division || ''),
+      request_type: payload.requestType,
+      start_date: payload.startDate,
+      end_date: payload.endDate || payload.startDate,
+      estimated_arrival_time:
+        payload.requestType === 'LATE'
+          ? payload.estimatedArrivalTime || null
+          : null,
+      reason: encodedReason,
+      attachment_url: encodedAttachment,
+      status: 'PENDING',
+    };
+
+    const { data: inserted, error } = await supabase
+      .from('leave_requests')
+      .insert([dbRow])
+      .select('*')
+      .single();
+
+    if (error) {
+      throw new Error(
+        `Gagal menyimpan pengajuan ke tabel leave_requests: ${error.message}`
+      );
+    }
+
+    if (inserted) {
+      const mapped = mapSupabaseLeaveRequestToRecord(
+        inserted as SupabaseLeaveRequestRow,
+        staffList
+      );
+      setLeaveRecords((prev) => [mapped, ...prev.filter((r) => r.id !== mapped.id)]);
+    }
+    await fetchLeaveRequestsFromSupabase();
+    showToast({
+      type: 'success',
+      title: 'Pengajuan Izin / Cuti Terkirim',
+      message: `Pengajuan ${payload.requestType} (${payload.startDate}) berhasil disimpan ke Supabase dengan status PENDING.`,
+    });
+  };
+
+  const handleReviewLeaveRequest = async (
+    leaveId: string,
+    decision: 'APPROVED' | 'REJECTED',
+    reviewNote?: string
+  ) => {
+    if (!canApproveLeaveRequests(currentUser)) {
+      throw new Error('Hanya Divisi Finance dan Ibu Hilda (Executive) yang berhak melakukan approval izin.');
+    }
+    const tier = getLeaveApproverRole(currentUser);
+    const updatePayload: Record<string, any> = {
+      status: decision,
+      reviewed_by: currentUser.name,
+      review_note: reviewNote ?? null,
+    };
+    if (decision === 'APPROVED') {
+      if (tier === 'FINANCE') {
+        updatePayload.approved_by_finance = currentUser.name;
+      } else if (tier === 'EXEC') {
+        updatePayload.approved_by_exec = currentUser.name;
+      }
+    }
+
+    const { error } = await supabase
+      .from('leave_requests')
+      .update(updatePayload)
+      .eq('id', leaveId);
+
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Memproses Approval Izin',
+        message: error.message,
+      });
+      return;
+    }
+
+    setLeaveRecords((prev) =>
+      prev.map((lv) =>
+        lv.id === leaveId
+          ? {
+              ...lv,
+              status: decision === 'APPROVED' ? 'Approved' : 'Rejected',
+              approvalStatus: decision,
+              reviewedBy: currentUser.name,
+              reviewNote: reviewNote ?? lv.reviewNote ?? null,
+              approvedByFinance:
+                decision === 'APPROVED' && tier === 'FINANCE'
+                  ? currentUser.name
+                  : lv.approvedByFinance,
+              approvedByExec:
+                decision === 'APPROVED' && tier === 'EXEC'
+                  ? currentUser.name
+                  : lv.approvedByExec,
+              badgeLabel:
+                decision === 'APPROVED'
+                  ? lv.badgeLabel.replace(/\s*\[Pending\]/i, '')
+                  : lv.badgeLabel,
+            }
+          : lv
+      )
+    );
+    await fetchLeaveRequestsFromSupabase();
+    showToast({
+      type: decision === 'APPROVED' ? 'success' : 'warning',
+      title:
+        decision === 'APPROVED'
+          ? 'Pengajuan Izin Disetujui (APPROVED)'
+          : 'Pengajuan Izin Ditolak (REJECTED)',
+      message: `Keputusan oleh ${currentUser.name} berhasil dicatat di Supabase.`,
+    });
+  };
+
+  const handleSubmitLeaveRequest = async (
     newLeave: Omit<LeaveRecordItem, 'id' | 'badgeLabel' | 'status'> | LeaveRecordItem
   ) => {
-    const firstName = newLeave.staffName.split(' ')[0];
-    const created: LeaveRecordItem = {
-      ...newLeave,
-      id: 'id' in newLeave && newLeave.id ? newLeave.id : `lv_${Date.now()}`,
-      status: 'Approved',
-      badgeLabel:
-        'badgeLabel' in newLeave && newLeave.badgeLabel
-          ? newLeave.badgeLabel
-          : `${firstName} - ${newLeave.leaveType}`,
-    };
-    setLeaveRecords((prev) => [created, ...prev]);
+    const reqType: LeaveRequestTypeCode =
+      ('requestType' in newLeave && newLeave.requestType) ||
+      (newLeave.leaveType === 'Izin Sakit'
+        ? 'SICK'
+        : newLeave.leaveType === 'Izin Khusus'
+        ? 'URGENT_LEAVE'
+        : newLeave.leaveType === 'Izin Telat'
+        ? 'LATE'
+        : 'ANNUAL_LEAVE');
+
+    try {
+      await handleCreateLeaveRequestFromModal({
+        requestType: reqType,
+        startDate: newLeave.startDate,
+        endDate: newLeave.endDate || newLeave.startDate,
+        hasDoctorNote:
+          'hasDoctorNote' in newLeave ? newLeave.hasDoctorNote : false,
+        estimatedArrivalTime:
+          'estimatedArrivalTime' in newLeave
+            ? newLeave.estimatedArrivalTime
+            : null,
+        reason: newLeave.reason,
+        attachmentUrl:
+          'attachmentUrl' in newLeave ? newLeave.attachmentUrl : null,
+      });
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menyimpan Pengajuan Cuti',
+        message: err?.message || 'Terjadi kesalahan saat menyimpan ke Supabase.',
+      });
+    }
   };
 
   const handleAddCalendarEvent = async (newEvent: CalendarEventItem) => {
@@ -3978,6 +4335,14 @@ export default function App() {
         newEvent.title ||
         'Operasional Kendaraan Futari'
       ).trim();
+      const destinationName = (
+        newEvent.destination_name ||
+        newEvent.location ||
+        ''
+      ).trim();
+      const destinationMapsUrl = (
+        newEvent.destination_maps_url || ''
+      ).trim();
       const startTimeIso =
         newEvent.start_time ||
         new Date(`${newEvent.startDate}T09:00:00`).toISOString();
@@ -3986,6 +4351,8 @@ export default function App() {
         new Date(
           `${newEvent.endDate || newEvent.startDate}T17:00:00`
         ).toISOString();
+
+      const initialApprovalStatus = 'PENDING';
 
       let createdEvent: CalendarEventItem = {
         ...newEvent,
@@ -3996,6 +4363,9 @@ export default function App() {
         end_time: endTimeIso,
         purpose: bookingPurpose,
         title: bookingPurpose,
+        destination_name: destinationName || null,
+        destination_maps_url: destinationMapsUrl || null,
+        approval_status: initialApprovalStatus,
       };
 
       const { data: insertedRow, error: insertError } = await supabase
@@ -4007,6 +4377,9 @@ export default function App() {
             start_time: startTimeIso,
             end_time: endTimeIso,
             purpose: bookingPurpose,
+            destination_name: destinationName || null,
+            destination_maps_url: destinationMapsUrl || null,
+            approval_status: initialApprovalStatus,
           },
         ])
         .select('*')
@@ -4029,38 +4402,9 @@ export default function App() {
       setCalendarEvents((prev) => [createdEvent, ...prev]);
       await fetchVehicleBookingsFromSupabase();
 
-      // Automatically update the booked vehicle's status to 'Digunakan' in Supabase `vehicles` table
-      try {
-        // Find matching vehicle by plate or name substring
-        const targetVeh = fleetVehicles.find(
-          (v) =>
-            v.licensePlate &&
-            bookingVehicle.toLowerCase().includes(v.licensePlate.toLowerCase())
-        ) || fleetVehicles.find(
-          (v) =>
-            v.model &&
-            bookingVehicle.toLowerCase().includes(v.model.toLowerCase())
-        );
-
-        if (targetVeh) {
-          await supabase
-            .from('vehicles')
-            .update({ status: 'Digunakan' })
-            .eq('id', targetVeh.id);
-        } else {
-          await supabase
-            .from('vehicles')
-            .update({ status: 'Digunakan' })
-            .ilike('name', `%${bookingVehicle}%`);
-        }
-        await fetchVehiclesFromSupabase();
-      } catch {
-        // Non-blocking sync
-      }
-
       setExportStatusBanner({
-        title: `Booking Kendaraan Tersimpan — ${bookingVehicle}`,
-        message: `Jadwal "${bookingPurpose}" (${bookingVehicle}) oleh ${bookingEmail} telah disimpan ke tabel vehicle_bookings.`,
+        title: `Pengajuan Booking Tersimpan (PENDING) — ${bookingVehicle}`,
+        message: `Booking "${bookingPurpose}" menuju ${destinationName || '-'} telah dikirim dan menunggu approval Pak Rio / Nugi.`,
       });
       return;
     }
@@ -4074,10 +4418,16 @@ export default function App() {
 
   const handleUpdateVehicleBooking = async (
     bookingId: string,
-    updates: Partial<CalendarEventItem>
+    updates: Partial<CalendarEventItem>,
+    options?: EmergencyRescheduleOptions
   ) => {
-    // Strict RBAC guard: only 'dev' or 'executive' can modify existing bookings
-    if (!canEditOrDeleteVehicleBooking(currentUser)) {
+    // STRICT EXCLUSIVE FLEET APPROVER GUARD: ONLY Pak Rio & Nugi Nugroho!
+    if (!isVehicleApprover(currentUser)) {
+      showToast({
+        type: 'error',
+        title: 'Akses Ditolak',
+        message: 'Hanya Pak Rio dan Nugi Nugroho yang berhak melakukan approval atau override jadwal kendaraan.',
+      });
       return;
     }
 
@@ -4106,12 +4456,40 @@ export default function App() {
       (updates.endDate
         ? new Date(`${updates.endDate}T17:00:00`).toISOString()
         : existingBooking?.end_time || new Date().toISOString());
+    const updatedApprovalStatus =
+      updates.approval_status ?? existingBooking?.approval_status ?? 'APPROVED';
+    const updatedApprovedBy =
+      updates.approved_by !== undefined
+        ? updates.approved_by
+        : updatedApprovalStatus === 'APPROVED'
+        ? currentUser.name
+        : existingBooking?.approved_by ?? null;
+    const updatedDestinationName =
+      updates.destination_name !== undefined
+        ? updates.destination_name
+        : updates.location ?? existingBooking?.destination_name ?? null;
+    const updatedDestinationMapsUrl =
+      updates.destination_maps_url !== undefined
+        ? updates.destination_maps_url
+        : existingBooking?.destination_maps_url ?? null;
+    const updatedOverrideNote =
+      updates.admin_override_note !== undefined
+        ? updates.admin_override_note
+        : existingBooking?.admin_override_note ?? null;
+    const updatedLastModifiedBy =
+      updates.last_modified_by || currentUser.name;
 
-    const dbPayload = {
+    const dbPayload: Record<string, any> = {
       vehicle: updatedVehicle,
       start_time: updatedStartTime,
       end_time: updatedEndTime,
       purpose: updatedPurpose,
+      destination_name: updatedDestinationName,
+      destination_maps_url: updatedDestinationMapsUrl,
+      approval_status: updatedApprovalStatus,
+      approved_by: updatedApprovedBy,
+      admin_override_note: updatedOverrideNote,
+      last_modified_by: updatedLastModifiedBy,
     };
 
     try {
@@ -4140,6 +4518,47 @@ export default function App() {
           .eq('email', existingBooking.email)
           .eq('start_time', existingBooking.start_time);
       }
+
+      // If Fleet Approver switched units AND checked "Tandai unit lama sebagai TROUBLE"
+      if (options?.markOldVehicleTrouble && options.oldVehicleLabel) {
+        const oldLower = options.oldVehicleLabel.toLowerCase();
+        const oldVeh = fleetVehicles.find(
+          (v) =>
+            `${v.model} ${v.licensePlate}`.toLowerCase() === oldLower ||
+            (v.licensePlate &&
+              oldLower.includes(v.licensePlate.toLowerCase())) ||
+            (v.model && oldLower.includes(v.model.toLowerCase()))
+        );
+        if (oldVeh) {
+          await handleUpdateFleetVehicle(oldVeh.id, {
+            condition_status: 'TROUBLE',
+            status: 'Servis',
+            trouble_note:
+              options.oldVehicleTroubleNote ||
+              `Ditandai TROUBLE saat pengalihan jadwal oleh ${currentUser.name}`,
+          });
+        }
+      }
+
+      // Update approved target vehicle status to 'Digunakan' when APPROVED
+      if (updatedApprovalStatus === 'APPROVED') {
+        const targetVeh = fleetVehicles.find(
+          (v) =>
+            (v.licensePlate &&
+              updatedVehicle
+                .toLowerCase()
+                .includes(v.licensePlate.toLowerCase())) ||
+            (v.model &&
+              updatedVehicle.toLowerCase().includes(v.model.toLowerCase()))
+        );
+        if (targetVeh && targetVeh.condition_status !== 'TROUBLE') {
+          await supabase
+            .from('vehicles')
+            .update({ status: 'Digunakan' })
+            .eq('id', targetVeh.id);
+          await fetchVehiclesFromSupabase();
+        }
+      }
     } catch (err) {
       console.warn('[Supabase Vehicle Booking Update Error]:', err);
     }
@@ -4156,6 +4575,12 @@ export default function App() {
               title: updatedPurpose,
               start_time: updatedStartTime,
               end_time: updatedEndTime,
+              destination_name: updatedDestinationName,
+              destination_maps_url: updatedDestinationMapsUrl,
+              approval_status: updatedApprovalStatus,
+              approved_by: updatedApprovedBy,
+              admin_override_note: updatedOverrideNote,
+              last_modified_by: updatedLastModifiedBy,
             }
           : ev
       )
@@ -4163,14 +4588,14 @@ export default function App() {
     await fetchVehicleBookingsFromSupabase();
 
     setExportStatusBanner({
-      title: 'Jadwal Booking Diperbarui',
-      message: `Jadwal pemakaian kendaraan (${updatedVehicle}) berhasil diperbarui di tabel vehicle_bookings oleh ${currentUser.name}.`,
+      title: `Booking Kendaraan Diperbarui (${updatedApprovalStatus})`,
+      message: `Jadwal kendaraan (${updatedVehicle}) berhasil diperbarui oleh ${currentUser.name}.`,
     });
   };
 
   const handleDeleteVehicleBooking = async (bookingId: string) => {
-    // Strict RBAC guard: only 'dev' or 'executive' can delete/cancel existing bookings
-    if (!canEditOrDeleteVehicleBooking(currentUser)) {
+    // STRICT EXCLUSIVE FLEET APPROVER GUARD: ONLY Pak Rio & Nugi Nugroho!
+    if (!isVehicleApprover(currentUser)) {
       return;
     }
 
@@ -4379,15 +4804,9 @@ export default function App() {
     setSops((prev) => deleteCompanySop(prev, currentUser, sopId));
   };
 
-  // Fleet Management Handlers (Full CRUD for all logged-in users synced to Supabase `vehicles`)
-  const handleAddFleetVehicle = async (input: {
-    model: string;
-    licensePlate: string;
-    status: FleetVehicleStatus;
-    branch?: 'JKT' | 'Bandung' | 'Jawa';
-    notes?: string;
-  }) => {
-    // 1. Optimistic local update
+  // Fleet Management Handlers (Exclusive to Pak Rio & Nugi synced to Supabase `vehicles`)
+  const handleAddFleetVehicle = async (input: VehicleCrudPayload) => {
+    if (!isVehicleApprover(currentUser)) return;
     const tempId = `veh_${Date.now()}`;
     const newVehItem: FleetVehicleItem = {
       id: tempId,
@@ -4395,17 +4814,22 @@ export default function App() {
       licensePlate: input.licensePlate.trim().toUpperCase(),
       status: input.status,
       branch: input.branch || 'JKT',
-      notes: input.notes?.trim() || 'Unit operasional Futari',
+      notes: input.trouble_note || input.notes?.trim() || 'Unit operasional Futari',
+      image_url: input.image_url || null,
+      condition_status: input.condition_status || 'AVAILABLE',
+      trouble_note: input.trouble_note || null,
     };
     setFleetVehicles((prev) => [newVehItem, ...prev]);
 
-    // 2. Persist to Supabase `vehicles` table (name, plate_number, status)
     try {
       await supabase.from('vehicles').insert([
         {
           name: input.model.trim(),
           plate_number: input.licensePlate.trim().toUpperCase(),
           status: input.status || 'Tersedia',
+          condition_status: input.condition_status || 'AVAILABLE',
+          image_url: input.image_url || null,
+          trouble_note: input.trouble_note || null,
         },
       ]);
       await fetchVehiclesFromSupabase();
@@ -4415,21 +4839,15 @@ export default function App() {
 
     setExportStatusBanner({
       title: `Armada Baru Ditambahkan — ${input.model} ${input.licensePlate}`,
-      message: `Unit "${input.model} ${input.licensePlate}" berhasil disimpan ke tabel vehicles dan siap dibooking.`,
+      message: `Unit "${input.model} ${input.licensePlate}" berhasil disimpan ke tabel vehicles.`,
     });
   };
 
   const handleUpdateFleetVehicle = async (
     vehicleId: string,
-    updates: {
-      model?: string;
-      licensePlate?: string;
-      status?: FleetVehicleStatus;
-      branch?: 'JKT' | 'Bandung' | 'Jawa';
-      notes?: string;
-    }
+    updates: Partial<VehicleCrudPayload>
   ) => {
-    // 1. Optimistic local update
+    if (!isVehicleApprover(currentUser)) return;
     setFleetVehicles((prev) =>
       prev.map((v) =>
         v.id === vehicleId
@@ -4443,17 +4861,35 @@ export default function App() {
               status: updates.status || v.status,
               branch: updates.branch || v.branch,
               notes: updates.notes !== undefined ? updates.notes : v.notes,
+              image_url:
+                updates.image_url !== undefined ? updates.image_url : v.image_url,
+              condition_status:
+                updates.condition_status !== undefined
+                  ? updates.condition_status
+                  : v.condition_status,
+              trouble_note:
+                updates.trouble_note !== undefined
+                  ? updates.trouble_note
+                  : v.trouble_note,
             }
           : v
       )
     );
 
-    // 2. Persist to Supabase `vehicles` table
     try {
       const dbPayload: Record<string, any> = {};
       if (updates.model) dbPayload.name = updates.model.trim();
       if (updates.licensePlate) dbPayload.plate_number = updates.licensePlate.trim().toUpperCase();
       if (updates.status) dbPayload.status = updates.status;
+      if (updates.condition_status !== undefined) {
+        dbPayload.condition_status = updates.condition_status;
+      }
+      if (updates.image_url !== undefined) {
+        dbPayload.image_url = updates.image_url;
+      }
+      if (updates.trouble_note !== undefined) {
+        dbPayload.trouble_note = updates.trouble_note;
+      }
 
       if (Object.keys(dbPayload).length > 0) {
         await supabase.from('vehicles').update(dbPayload).eq('id', vehicleId);
@@ -4465,7 +4901,7 @@ export default function App() {
   };
 
   const handleDeleteFleetVehicle = async (vehicleId: string) => {
-    // 1. Optimistic local update
+    if (!isVehicleApprover(currentUser)) return;
     setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
 
     // 2. Persist to Supabase `vehicles` table
@@ -5583,8 +6019,8 @@ export default function App() {
           </AnimatePresence>
         </div>
 
-        {/* Main Viewport Content wrapped with Fluid Page Transitions (AnimatePresence + motion.div) and Responsive Padding (p-4 md:p-6) */}
-        <main className="flex-1 max-w-[1400px] w-full mx-auto p-4 md:p-6 lg:px-8 pb-12 space-y-6 min-w-0 text-sm md:text-base">
+        {/* Main Viewport Content wrapped with Fluid Page Transitions (AnimatePresence + motion.div) and Responsive Padding */}
+        <main className="flex-1 max-w-[1400px] w-full mx-auto px-4 pt-5 pb-12 md:px-6 md:pt-7 lg:px-8 space-y-6 min-w-0 text-sm md:text-base">
           <AnimatePresence mode="wait">
             <motion.div
               key={activeTab}
@@ -5599,16 +6035,16 @@ export default function App() {
               TAB 1: EXECUTIVE LIVE ATTENDANCE DASHBOARD & VIRTUAL OFFICE
              ================================================================= */}
           {activeTab === 'home' && (
-            <div className="space-y-3.5 md:space-y-6">
+            <div className="space-y-3.5 md:space-y-6 pt-1 md:pt-1.5">
               {/* Executive Header & Key Metrics Strip */}
               <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 md:gap-4">
-                <div className="min-w-0">
-                  <p className="text-[10px] md:text-xs font-semibold text-[#00B4D8] truncate">
+                <div className="min-w-0 pt-0.5">
+                  <p className="text-[10px] md:text-xs font-semibold tracking-wide text-[#00B4D8] leading-relaxed py-0.5 break-words">
                     {isExecutiveUser
                       ? 'EXECUTIVE COMMAND CENTER · LIVE ATTENDANCE DASHBOARD'
                       : `FUTARI OPERATIONS PORTAL · ${currentUser.divisionLabel.toUpperCase()}`}
                   </p>
-                  <h1 className="text-lg sm:text-2xl md:text-3xl font-bold tracking-tight font-display mt-0.5 leading-snug break-words">
+                  <h1 className="text-lg sm:text-2xl md:text-3xl font-bold tracking-tight font-display mt-1 leading-snug break-words">
                     {isExecutiveUser
                       ? `Live Attendance Dashboard — ${currentUser.name}`
                       : `Selamat Datang, ${currentUser.name} (${currentUser.role})`}
@@ -5874,6 +6310,15 @@ export default function App() {
                   </p>
                 </div>
               </div>
+
+              {/* Leave & Sick Quota Summary Strip on Dashboard (Reset otomatis 1 Jan) */}
+              <LeaveQuotaSummaryWidget
+                employee={currentUser}
+                leaves={leaveRecords}
+                periodRange={payrollCycle}
+                onOpenRequestModal={openLeaveModalWithType}
+                isDark={isDark}
+              />
 
               {/* Three.js 3D Executive Virtual Office Viewport */}
               <VirtualOffice3D
@@ -6404,6 +6849,17 @@ export default function App() {
                 </div>
               </div>
 
+              {/* Leave & Sick Quota Summary Strip on Attendance Tab (Reset otomatis 1 Jan) */}
+              <div className="no-print">
+                <LeaveQuotaSummaryWidget
+                  employee={targetAttendanceEmployee}
+                  leaves={leaveRecords}
+                  periodRange={payrollCycle}
+                  onOpenRequestModal={openLeaveModalWithType}
+                  isDark={isDark}
+                />
+              </div>
+
               {/* Check-In, Hybrid WFO<->WFE & Clock-Out Workbench */}
               <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-6">
                 {/* Left: Check-In HTML5 Camera/File Input + Hybrid WFO<->WFE & Clock-Out Controls */}
@@ -6909,24 +7365,22 @@ export default function App() {
                               : 'border-slate-200 text-slate-600'
                           }`}
                         >
-                          <th className="py-2.5 px-3 font-semibold">Date</th>
-                          <th className="py-2.5 px-3 font-semibold">
-                            Status (WFO / Hybrid WFE)
+                          <th className="py-2.5 px-3 font-semibold">Tanggal</th>
+                          <th className="py-2.5 px-3 font-semibold">Status</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">
+                            Jam In
                           </th>
                           <th className="py-2.5 px-3 font-semibold text-right">
-                            In
+                            Jam Out
                           </th>
                           <th className="py-2.5 px-3 font-semibold text-right">
-                            Out
-                          </th>
-                          <th className="py-2.5 px-3 font-semibold text-right">
-                            Jam Kerja (Reguler)
-                          </th>
-                          <th className="py-2.5 px-3 font-semibold text-right">
-                            Jam Lembur (≥20:00)
+                            Jam Kerja &amp; Lembur (≥20:00)
                           </th>
                           <th className="py-2.5 px-3 font-semibold">
-                            Deskripsi Pekerjaan &amp; Bukti Foto
+                            Deskripsi Pekerjaan / Keterangan Izin
+                          </th>
+                          <th className="py-2.5 px-3 font-semibold">
+                            Foto Timestamp (In/Out) &amp; Bukti Izin
                           </th>
                         </tr>
                       </thead>
@@ -6940,6 +7394,21 @@ export default function App() {
                                   log.checkInTime,
                                   log.checkOutTime
                                 );
+                          const officialStatus = formatOfficialAttendanceStatus(log);
+                          const jamInFormatted = formatAttendanceJamInWithLate(log);
+                          const statusBadgeCls =
+                            officialStatus === 'Alpa'
+                              ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                              : officialStatus === 'OFF / CUTI'
+                              ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                              : officialStatus === 'Sakit'
+                              ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                              : officialStatus === 'Izin Urgent' ||
+                                officialStatus === 'Izin Telat'
+                              ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                              : log.isHybridTransition
+                              ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                              : 'bg-emerald-500/15 text-[#00B4D8] border-[#00B4D8]/30';
                           return (
                             <tr key={log.id}>
                               <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
@@ -6947,44 +7416,102 @@ export default function App() {
                               </td>
                               <td className="py-2.5 px-3 font-semibold whitespace-normal break-words">
                                 <span
+                                  className={`inline-block px-2 py-0.5 rounded border text-[11px] font-mono font-bold ${statusBadgeCls}`}
+                                >
+                                  {officialStatus}
+                                </span>{' '}
+                                <span className="text-xs text-slate-400">
+                                  · {log.staffName}
+                                </span>
+                              </td>
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span
                                   className={
-                                    log.isHybridTransition
-                                      ? 'text-purple-400'
-                                      : 'text-[#00B4D8]'
+                                    log.lateMinutes > 0
+                                      ? 'text-rose-400 font-bold'
+                                      : ''
                                   }
                                 >
-                                  {log.isHybridTransition
-                                    ? `WFO → WFE (${log.wfeTransitionTime})`
-                                    : log.mode}
-                                </span>{' '}
-                                · {log.staffName}
+                                  {jamInFormatted}
+                                </span>
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                                {log.checkInTime}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums">
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                                 {log.checkOutTime || 'Active'}
                               </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#00B4D8]">
-                                {regHrs > 0 ? `${regHrs} Jam` : '-'}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-500 whitespace-nowrap">
-                                {log.overtimeHours} Jam ({formatIDR(log.overtimePay)})
+                              <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                                <span className="font-semibold text-[#00B4D8]">
+                                  {regHrs > 0 ? `${regHrs} Jam` : '-'}
+                                </span>
+                                {log.overtimeHours > 0 && (
+                                  <div className="text-[11px] font-semibold text-emerald-400">
+                                    +{log.overtimeHours} Jam Lembur (
+                                    {formatIDR(log.overtimePay)})
+                                  </div>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 whitespace-normal break-words max-w-xs">
                                 <p className="font-medium break-words">
                                   {getAttendanceJobDescription(log)}
                                 </p>
-                                {log.photoDataUrl && (
-                                  <img
-                                    src={log.photoDataUrl}
-                                    alt={`Check-In ${log.staffName}`}
-                                    className="mt-1 w-14 h-10 object-cover rounded border border-slate-700"
-                                  />
-                                )}
                                 <p className={`text-[11px] break-words ${mutedText}`}>
                                   {log.locationWatermark}
                                 </p>
+                              </td>
+                              <td className="py-2.5 px-3 whitespace-normal">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  {log.photoDataUrl && (
+                                    <a
+                                      href={log.photoDataUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-[#00B4D8] hover:underline"
+                                    >
+                                      <img
+                                        src={log.photoDataUrl}
+                                        alt={`Check-In ${log.staffName}`}
+                                        className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-[#00B4D8]"
+                                      />
+                                      <span>[Lihat Foto In]</span>
+                                    </a>
+                                  )}
+                                  {log.checkOutPhotoUrl && (
+                                    <a
+                                      href={log.checkOutPhotoUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:underline"
+                                    >
+                                      <img
+                                        src={log.checkOutPhotoUrl}
+                                        alt={`Check-Out ${log.staffName}`}
+                                        className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-emerald-400"
+                                      />
+                                      <span>[Lihat Foto Out]</span>
+                                    </a>
+                                  )}
+                                  {log.leaveAttachmentUrl && (
+                                    <a
+                                      href={log.leaveAttachmentUrl}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-amber-400 hover:underline"
+                                    >
+                                      <img
+                                        src={log.leaveAttachmentUrl}
+                                        alt={`Bukti Izin ${log.staffName}`}
+                                        className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-amber-400"
+                                      />
+                                      <span>[Bukti Izin]</span>
+                                    </a>
+                                  )}
+                                  {!log.photoDataUrl &&
+                                    !log.checkOutPhotoUrl &&
+                                    !log.leaveAttachmentUrl && (
+                                      <span className="text-[11px] text-slate-500">
+                                        -
+                                      </span>
+                                    )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -7002,14 +7529,16 @@ export default function App() {
                             TOTAL REKAP ({targetAttendanceEmployee.name})
                           </td>
                           <td className="py-3 px-3 text-right text-[#00B4D8]">
-                            {attendanceExportTotals.totalRegularHours} Jam Kerja
+                            <div>
+                              {attendanceExportTotals.totalRegularHours} Jam Kerja
+                            </div>
+                            <div className="text-[11px] text-emerald-400">
+                              {attendanceExportTotals.totalOvertimeHours} Jam Lembur (
+                              {formatIDR(attendanceExportTotals.totalOvertimePay)})
+                            </div>
                           </td>
-                          <td className="py-3 px-3 text-right text-emerald-400">
-                            {attendanceExportTotals.totalOvertimeHours} Jam Lembur (
-                            {formatIDR(attendanceExportTotals.totalOvertimePay)})
-                          </td>
-                          <td className="py-3 px-3 text-xs text-slate-400">
-                            Total Telat: {attendanceExportTotals.totalLateMinutes}m
+                          <td className="py-3 px-3 text-xs text-slate-400" colSpan={2}>
+                            Total Telat Aktual: {attendanceExportTotals.totalLateMinutes} menit
                           </td>
                         </tr>
                       </tfoot>
@@ -7795,6 +8324,7 @@ export default function App() {
               isDark={isDark}
               leaveRecords={leaveRecords}
               calendarEvents={calendarEvents}
+              onReviewLeaveRequest={handleReviewLeaveRequest}
             />
           )}
 
@@ -7883,6 +8413,7 @@ export default function App() {
               onDeleteChecklistItem={handleDeleteChecklistItem}
               onSyncLeaveToGoogleCalendar={handleSyncLeaveToGoogleCalendar}
               onOpenTasksTab={() => setActiveTab('tasks')}
+              onOpenLeaveRequestModal={openLeaveModalWithType}
               isDark={isDark}
             />
           )}
@@ -8062,6 +8593,7 @@ export default function App() {
           calendarEvents,
           activePeriodRange
         )}
+        leaves={leaveRecords}
         isDark={isDark}
         onDownloadHtmlPdfFile={() => handleConfirmStructuredPdfDownload(false)}
         onDownloadExcelFile={handleDownloadAttendanceExcel}
@@ -8223,19 +8755,55 @@ export default function App() {
               )}
             </div>
 
+            <div>
+              <label
+                htmlFor="clock-out-photo-input"
+                className="block text-xs font-medium mb-1.5"
+              >
+                Foto Selfie Timestamp Clock-Out (Opsional — Tampil di PDF &amp; Excel)
+              </label>
+              <input
+                id="clock-out-photo-input"
+                type="file"
+                accept="image/*"
+                capture="user"
+                onChange={(ev) => {
+                  const f = ev.target.files?.[0] || null;
+                  setClockOutPhotoFile(f);
+                  if (f) {
+                    setClockOutPhotoPreviewUrl(URL.createObjectURL(f));
+                  } else {
+                    setClockOutPhotoPreviewUrl('');
+                  }
+                }}
+                className="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0277BD]/30 file:text-[#00B4D8] hover:file:bg-[#0277BD]/50"
+              />
+              {clockOutPhotoPreviewUrl && (
+                <img
+                  src={clockOutPhotoPreviewUrl}
+                  alt="Preview Foto Clock-Out"
+                  className="mt-2 h-24 w-auto rounded-lg border border-slate-700 object-cover"
+                />
+              )}
+            </div>
+
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
                 type="button"
+                disabled={isSubmittingClockOut}
                 onClick={() => setIsOvertimeModalOpen(false)}
-                className="px-4 py-2 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700"
+                className="px-4 py-2 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 disabled:opacity-50"
               >
                 Batal
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95"
+                disabled={isSubmittingClockOut}
+                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50"
               >
-                Simpan Deskripsi Pekerjaan &amp; Clock-Out
+                {isSubmittingClockOut
+                  ? 'Menyimpan Clock-Out...'
+                  : 'Simpan Deskripsi Pekerjaan & Clock-Out'}
               </button>
             </div>
           </form>
@@ -8401,6 +8969,17 @@ export default function App() {
           </form>
         </div>
       )}
+
+      {/* Global 4-Type Leave / Sick / Urgent / Late Request Modal (`leave_requests`) */}
+      <LeaveRequestModal
+        isOpen={isLeaveModalOpen}
+        initialType={leaveModalPresetType}
+        onClose={() => setIsLeaveModalOpen(false)}
+        currentUser={currentUser}
+        leaves={leaveRecords}
+        onSubmitRequest={handleCreateLeaveRequestFromModal}
+        isDark={isDark}
+      />
     </div>
   );
 }
