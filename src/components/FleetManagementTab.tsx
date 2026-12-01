@@ -1572,7 +1572,7 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
         >
           <form
             onSubmit={handleSaveEditedBooking}
-            className={`w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl p-5 sm:p-6 space-y-4 ${surfaceCard}`}
+            className={`w-[calc(100vw-2rem)] sm:w-full max-w-lg max-h-[88dvh] overflow-y-auto overflow-x-hidden rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
           >
             <div className="flex items-center justify-between border-b border-slate-700/50 pb-3">
               <div>
@@ -1662,8 +1662,8 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
             </div>
 
             {/* 2. Reschedule Start & End Date/Time */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+              <div className="min-w-0 overflow-hidden">
                 <label className="block text-xs font-medium mb-1">
                   Undur / Majukan Waktu Mulai
                 </label>
@@ -1673,11 +1673,11 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
                   required
                   value={editBookingStartTime}
                   onChange={(e) => setEditBookingStartTime(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                 />
               </div>
 
-              <div>
+              <div className="min-w-0 overflow-hidden">
                 <label className="block text-xs font-medium mb-1">
                   Undur / Majukan Waktu Selesai
                 </label>
@@ -1687,7 +1687,7 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
                   required
                   value={editBookingEndTime}
                   onChange={(e) => setEditBookingEndTime(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                 />
               </div>
             </div>

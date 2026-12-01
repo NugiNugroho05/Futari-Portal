@@ -54,7 +54,7 @@ export const PitiAssistantDrawer: React.FC<PitiAssistantDrawerProps> = ({
     {
       id: 'welcome-piti',
       role: 'model',
-      text: `Halo ${currentUser.name} (${currentUser.role} - ${currentUser.branch})! Saya **Piti**, asisten virtual cerdas dan ramah untuk portal operasional Futari. Saya siap membantu Anda memantau Live Attendance 22 personel Futari, kalkulasi lembur ketat jam 20:00 (IDR 7.000/jam), maupun laporan Petty Cash event "${activeBudget.eventName}". Ada yang bisa Piti bantu hari ini?`,
+      text: `Halo ${currentUser.name} (${currentUser.role} - ${currentUser.branch})! Saya **Piti**, asisten virtual cerdas dan ramah untuk portal operasional Futari. Saya siap membantu Anda memantau Live Attendance personel Futari, durasi jam lembur (Weekday >=20:00 · Weekend >=17:00), maupun laporan Petty Cash event "${activeBudget.eventName}". Ada yang bisa Piti bantu hari ini?`,
       timestamp: 'Baru saja',
       modelUsed: 'gemini-3.8-flash (Live Gemini API)',
     },
@@ -89,15 +89,19 @@ export const PitiAssistantDrawer: React.FC<PitiAssistantDrawerProps> = ({
       .filter((e) => e.eventId === activeBudget.eventId)
       .reduce((sum, e) => sum + e.amount, 0);
     const remainingBudget = activeBudget.approvedBudget - totalSpent;
-    const totalOvertimePay = attendanceLogs.reduce((sum, l) => sum + l.overtimePay, 0);
+    const totalOvertimeHours =
+      Math.round(
+        attendanceLogs.reduce((sum, l) => sum + (Number(l.overtimeHours) || 0), 0) *
+          100
+      ) / 100;
 
     return [
       `- Pengguna Aktif: ${currentUser.name} (${currentUser.role}, Divisi: ${currentUser.divisionLabel}, Cabang: ${currentUser.branch}, Supervisor: ${currentUser.supervisor || '-'})`,
       `- Total Personel Futari: ${staffList.length} orang`,
       `- Status WFO Aktif (${wfoUsers.length} orang): ${wfoUsers.map((u) => `${u.name} (${u.checkInTime})`).join(', ')}`,
       `- Status WFE Event (${wfeUsers.length} orang): ${wfeUsers.map((u) => `${u.name} (${u.checkInTime})`).join(', ')}`,
-      `- Akumulasi Terlambat (> 10:05 WIB): ${lateUsers.map((u) => `${u.name}: ${u.lateMinutesMonth} menit`).join(', ')}`,
-      `- Total Kompensasi Lembur (>= 20:00 @ IDR 7.000/jam): ${formatIDR(totalOvertimePay)}`,
+      `- Akumulasi Terlambat (WFO Weekday > 10:05 WIB): ${lateUsers.map((u) => `${u.name}: ${u.lateMinutesMonth} menit`).join(', ')}`,
+      `- Total Jam Lembur (Weekday >= 20:00 · Weekend >= 17:00): ${totalOvertimeHours} Jam`,
       `- Event Aktif: "${activeBudget.eventName}" (${activeBudget.clientName}) | Dana Approval: ${formatIDR(activeBudget.approvedBudget)} | Terpakai: ${formatIDR(totalSpent)} | Sisa: ${formatIDR(remainingBudget)}`,
     ].join('\n');
   };
@@ -351,11 +355,11 @@ export const PitiAssistantDrawer: React.FC<PitiAssistantDrawerProps> = ({
             <button
               type="button"
               onClick={() =>
-                sendPromptToPiti('Jelaskan aturan lembur jam 20:00 IDR 7.000/jam di Futari.')
+                sendPromptToPiti('Jelaskan aturan jam lembur Weekday >=20:00 dan Weekend >=17:00 di Futari.')
               }
               className="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#00B4D8]/15 text-[#00B4D8] hover:bg-[#00B4D8]/25 whitespace-nowrap shrink-0"
             >
-              Aturan Lembur 20:00
+              Aturan Jam Lembur
             </button>
           </div>
 

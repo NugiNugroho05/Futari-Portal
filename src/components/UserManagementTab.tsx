@@ -296,6 +296,7 @@ export const UserManagementTab: React.FC<UserManagementTabProps> = ({
           allowedAttendanceViewerIds: editAllowedViewerIds,
           avatarColor: editShirtColor,
           avatar3DConfig: {
+            ...(editingStaff.avatar3DConfig || {}),
             shirtColor: editShirtColor,
             hairStyle: editHairStyle,
             hairColor: editHairColor,

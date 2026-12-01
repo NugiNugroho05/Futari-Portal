@@ -596,8 +596,11 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
               >
                 {exportTotals.totalOvertimeHours} Jam
               </p>
-              <p className="text-[10px] font-mono text-emerald-400 truncate">
-                {formatIDR(exportTotals.totalOvertimePay)}
+              <p
+                title="Weekday >=20:00 · Weekend >=17:00"
+                className="text-[10px] font-mono text-emerald-400 truncate"
+              >
+                Weekday &gt;=20:00 · Weekend &gt;=17:00
               </p>
             </div>
             <Sparkles className="w-4 h-4 md:w-5 md:h-5 text-emerald-400 shrink-0" />
@@ -746,10 +749,6 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                   (sum, l) => sum + (Number(l.overtimeHours) || 0),
                   0
                 );
-                const otPay = memberLogs.reduce(
-                  (sum, l) => sum + (Number(l.overtimePay) || 0),
-                  0
-                );
                 const periodLateMinutes = memberLogs.reduce(
                   (sum, l) => sum + (Number(l.lateMinutes) || 0),
                   0
@@ -852,11 +851,6 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                       >
                         {Math.round(otHours * 10) / 10} Jam
                       </span>
-                      {otPay > 0 && (
-                        <p className="text-[10px] text-emerald-400">
-                          {formatIDR(otPay)}
-                        </p>
-                      )}
                     </td>
 
                     <td className="py-3 px-3 text-right font-mono tabular-nums">
@@ -1001,7 +995,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                     <p className="text-base font-bold font-mono mt-0.5 text-amber-400">
                       {detailMemberTotals.totalOvertimeHours} Jam
                     </p>
-                    <p className="text-[10px] text-emerald-400 mt-0.5">{formatIDR(detailMemberTotals.totalOvertimePay)}</p>
+                    <p className="text-[10px] text-emerald-400 mt-0.5">Weekday &gt;=20:00 · Weekend &gt;=17:00</p>
                   </div>
 
                   <div className={`p-3.5 rounded-xl border ${isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'}`}>

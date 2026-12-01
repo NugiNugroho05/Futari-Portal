@@ -294,7 +294,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                   data-testid="pdf-total-overtime-hours-box"
                   className="text-xs font-bold font-mono text-emerald-700"
                 >
-                  Lembur: {exportTotals.totalOvertimeHours} Jam ({formatIDR(exportTotals.totalOvertimePay)})
+                  Lembur: {exportTotals.totalOvertimeHours} Jam
                 </p>
               </div>
 
@@ -429,7 +429,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                               {regHours > 0 ? `${regHours} Jam` : '0 Jam'}
                             </div>
                             <div className="text-emerald-700 font-semibold">
-                              Lembur: {log.overtimeHours}j ({formatIDR(log.overtimePay)})
+                              Lembur: {log.overtimeHours} Jam
                             </div>
                           </td>
                           <td className="py-2.5 px-2.5 border border-slate-200 text-slate-800">
@@ -495,14 +495,14 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                         {exportTotals.totalRegularWorkingHours} Jam Kerja
                       </span>
                       <span className="text-emerald-700 text-[11px]">
-                        +{exportTotals.totalOvertimeHours}j ({formatIDR(exportTotals.totalOvertimePay)})
+                        Lembur: {exportTotals.totalOvertimeHours} Jam
                       </span>
                     </td>
                     <td
                       colSpan={2}
                       className="py-2.5 px-2.5 border border-slate-300 text-[11px] font-normal text-slate-600"
                     >
-                      Tarif {OVERTIME_RULE_LABEL}: {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam · Approval Izin: Approval Pak Rio / Ibu Hilda
+                      Weekday &gt;=20:00 · Weekend &gt;=17:00 · Approval Izin: Pak Rio / Ibu Hilda
                     </td>
                   </tr>
                 </tfoot>

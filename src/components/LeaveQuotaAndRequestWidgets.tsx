@@ -403,6 +403,8 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
   const inputCls = isDark
     ? 'bg-slate-950 border-slate-700 text-white'
     : 'bg-white border-slate-300 text-slate-900';
+  const responsiveInputBase =
+    'w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs border focus:outline-none focus:ring-2 focus:ring-[#00B4D8]';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
 
   return (
@@ -410,23 +412,30 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
       role="dialog"
       aria-modal="true"
       data-testid="leave-request-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-sm overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
     >
       <div
-        className={`w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border shadow-2xl p-4 sm:p-6 space-y-4 ${surfaceBg}`}
+        className={`w-[calc(100vw-2rem)] sm:w-full max-w-lg max-h-[88dvh] flex flex-col overflow-hidden rounded-2xl border shadow-2xl ${surfaceBg}`}
       >
-        <div className="flex items-start justify-between gap-3 border-b border-slate-700/40 pb-3">
-          <div>
-            <h2 className="text-base sm:text-lg font-bold font-display flex items-center gap-2">
-              <FileCheck2 className="w-5 h-5 text-[#00B4D8] shrink-0" />
-              <span>Form Pengajuan Cuti, Sakit, Izin Urgent, Telat &amp; Tukar Off</span>
+        {/* Sticky Header */}
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3.5 border-b flex items-start justify-between gap-2.5 ${
+            isDark
+              ? 'bg-slate-900/95 border-slate-800'
+              : 'bg-white/95 border-slate-200'
+          }`}
+        >
+          <div className="min-w-0 flex-1">
+            <h2 className="text-sm sm:text-base font-bold font-display flex items-center gap-2 min-w-0">
+              <FileCheck2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#00B4D8] shrink-0" />
+              <span className="truncate">Ajukan Izin / Cuti / Tukar Off</span>
             </h2>
-            <p className={`text-xs mt-0.5 ${mutedText}`}>
-              Sisa Cuti Tahunan ({currentYear}):{' '}
+            <p className={`text-[11px] sm:text-xs mt-1 leading-snug break-words ${mutedText}`}>
+              Sisa Cuti:{' '}
               <strong className="text-[#00B4D8] font-mono">
                 {quota.annualRemainingDays}/{quota.annualQuotaTotal} Hari
               </strong>{' '}
-              · Sisa Sakit Tanpa Surat:{' '}
+              · Sakit:{' '}
               <strong className="text-emerald-400 font-mono">
                 {quota.sickWithoutLetterRemainingDays}/{quota.sickWithoutLetterTotal} Hari
               </strong>{' '}
@@ -436,157 +445,228 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+            aria-label="Tutup Modal"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 shrink-0 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {/* 1. Request Type Selector */}
-          <div>
-            <label className="block text-xs font-semibold mb-1.5">
-              Pilih Tipe Pengajuan
-            </label>
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
-              {(
-                [
-                  {
-                    code: 'ANNUAL_LEAVE',
-                    title: 'Cuti Tahunan',
-                    sub: `${quota.annualRemainingDays}/12 Hari`,
-                  },
-                  {
-                    code: 'SICK',
-                    title: 'Izin Sakit',
-                    sub: 'Non-Potong Cuti',
-                  },
-                  {
-                    code: 'URGENT_LEAVE',
-                    title: 'Izin Urgent',
-                    sub: 'Non-Potong Cuti',
-                  },
-                  {
-                    code: 'LATE',
-                    title: 'Izin Telat',
-                    sub: 'Bukti WA + Jam Tiba',
-                  },
-                  {
-                    code: 'SWAP_OFF',
-                    title: 'Tukar Off (Event)',
-                    sub: 'Ganti Libur Event',
-                  },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.code}
-                  type="button"
-                  data-testid={`leave-type-pill-${opt.code}`}
-                  onClick={() => {
-                    setRequestType(opt.code);
-                    setErrorMsg('');
-                  }}
-                  className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
-                    requestType === opt.code
-                      ? 'bg-[#0277BD] text-white border-[#00B4D8] shadow-sm'
-                      : isDark
-                      ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
-                      : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
-                  }`}
-                >
-                  <p className="text-xs font-bold leading-tight">{opt.title}</p>
-                  <p
-                    className={`text-[10px] font-mono mt-0.5 ${
-                      requestType === opt.code ? 'text-sky-100' : mutedText
+        {/* Scrollable Body */}
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-3.5">
+          <form
+            id="leave-request-form"
+            onSubmit={handleSubmit}
+            className="space-y-3.5 min-w-0"
+          >
+            {/* 1. Request Type Selector */}
+            <div className="min-w-0">
+              <label className="block text-xs font-semibold mb-1.5">
+                Tipe Pengajuan
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 min-w-0">
+                {(
+                  [
+                    {
+                      code: 'ANNUAL_LEAVE',
+                      title: 'Cuti Tahunan',
+                      sub: `${quota.annualRemainingDays}/12 Hari`,
+                    },
+                    {
+                      code: 'SICK',
+                      title: 'Izin Sakit',
+                      sub: 'Non-Potong Cuti',
+                    },
+                    {
+                      code: 'URGENT_LEAVE',
+                      title: 'Izin Urgent',
+                      sub: 'Non-Potong Cuti',
+                    },
+                    {
+                      code: 'LATE',
+                      title: 'Izin Telat',
+                      sub: 'Bukti WA + Jam',
+                    },
+                    {
+                      code: 'SWAP_OFF',
+                      title: 'Tukar Off',
+                      sub: 'Ganti Libur Event',
+                    },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    data-testid={`leave-type-pill-${opt.code}`}
+                    onClick={() => {
+                      setRequestType(opt.code);
+                      setErrorMsg('');
+                    }}
+                    className={`min-w-0 overflow-hidden p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                      requestType === opt.code
+                        ? 'bg-[#0277BD] text-white border-[#00B4D8] shadow-sm'
+                        : isDark
+                        ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
                     }`}
                   >
-                    {opt.sub}
-                  </p>
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 2. Sick Leave Mode Radio/Checkbox */}
-          {requestType === 'SICK' && (
-            <div
-              data-testid="sick-leave-doctor-note-selector"
-              className={`p-3.5 rounded-xl border space-y-2 ${
-                isDark
-                  ? 'bg-slate-950/80 border-emerald-500/30'
-                  : 'bg-emerald-50/70 border-emerald-200'
-              }`}
-            >
-              <p className="text-xs font-bold text-emerald-400">
-                Opsi Keterangan Izin Sakit (Tidak Memotong Cuti Tahunan 12 Hari):
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <label
-                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
-                    !hasDoctorNote
-                      ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
-                      : isDark
-                      ? 'border-slate-800 bg-slate-900/60'
-                      : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="sickDoctorMode"
-                    checked={!hasDoctorNote}
-                    onChange={() => setHasDoctorNote(false)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    Sakit tanpa surat dokter (menggunakan jatah{' '}
-                    <strong>
-                      {quota.sickWithoutLetterRemainingDays}/3 hari/tahun
-                    </strong>
-                    )
-                  </span>
-                </label>
-
-                <label
-                  className={`p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
-                    hasDoctorNote
-                      ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
-                      : isDark
-                      ? 'border-slate-800 bg-slate-900/60'
-                      : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="sickDoctorMode"
-                    checked={hasDoctorNote}
-                    onChange={() => setHasDoctorNote(true)}
-                    className="mt-0.5"
-                  />
-                  <span>
-                    Melampirkan Surat Dokter (durasi mengikuti surat dokter ·{' '}
-                    <strong>Unlimited</strong>)
-                  </span>
-                </label>
+                    <p className="text-xs font-bold leading-tight truncate">
+                      {opt.title}
+                    </p>
+                    <p
+                      className={`text-[10px] font-mono mt-0.5 truncate ${
+                        requestType === opt.code ? 'text-sky-100' : mutedText
+                      }`}
+                    >
+                      {opt.sub}
+                    </p>
+                  </button>
+                ))}
               </div>
             </div>
-          )}
 
-          {/* 3. Late Arrival Notice + Estimated Arrival Time */}
-          {requestType === 'LATE' && (
-            <div
-              className={`p-3.5 rounded-xl border space-y-2.5 ${
-                isDark
-                  ? 'bg-amber-500/10 border-amber-500/30'
-                  : 'bg-amber-50 border-amber-200'
-              }`}
-            >
-              <p className="text-xs text-amber-400 font-semibold leading-relaxed">
-                Catatan Penting: Anda <strong>tetap wajib melakukan Photo Check-In (selfie + GPS)</strong> saat tiba di kantor. Selama pengajuan Izin Telat berstatus PENDING / APPROVED, absensi otomatis tercatat <strong>&ldquo;Izin Telat&rdquo;</strong> (tidak terhitung menit Telat).
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Tanggal Izin Telat
+            {/* 2. Sick Leave Mode Radio/Checkbox */}
+            {requestType === 'SICK' && (
+              <div
+                data-testid="sick-leave-doctor-note-selector"
+                className={`p-3 rounded-xl border space-y-2 overflow-hidden min-w-0 ${
+                  isDark
+                    ? 'bg-slate-950/80 border-emerald-500/30'
+                    : 'bg-emerald-50/70 border-emerald-200'
+                }`}
+              >
+                <p className="text-xs font-bold text-emerald-400">
+                  Opsi Izin Sakit (Non-potong cuti tahunan):
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
+                  <label
+                    className={`min-w-0 p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
+                      !hasDoctorNote
+                        ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
+                        : isDark
+                        ? 'border-slate-800 bg-slate-900/60'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="sickDoctorMode"
+                      checked={!hasDoctorNote}
+                      onChange={() => setHasDoctorNote(false)}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span className="min-w-0 break-words">
+                      Tanpa surat dokter (
+                      <strong>{quota.sickWithoutLetterRemainingDays}/3 hari</strong>)
+                    </span>
+                  </label>
+
+                  <label
+                    className={`min-w-0 p-2.5 rounded-lg border text-xs flex items-start gap-2 cursor-pointer ${
+                      hasDoctorNote
+                        ? 'border-emerald-400 bg-emerald-500/15 font-semibold'
+                        : isDark
+                        ? 'border-slate-800 bg-slate-900/60'
+                        : 'border-slate-200 bg-white'
+                    }`}
+                  >
+                    <input
+                      type="radio"
+                      name="sickDoctorMode"
+                      checked={hasDoctorNote}
+                      onChange={() => setHasDoctorNote(true)}
+                      className="mt-0.5 shrink-0"
+                    />
+                    <span className="min-w-0 break-words">
+                      Dengan Surat Dokter (<strong>Unlimited</strong>)
+                    </span>
+                  </label>
+                </div>
+              </div>
+            )}
+
+            {/* 3. Late Arrival Notice + Estimated Arrival Time */}
+            {requestType === 'LATE' && (
+              <div
+                className={`p-3 rounded-xl border space-y-2.5 overflow-hidden min-w-0 ${
+                  isDark
+                    ? 'bg-amber-500/10 border-amber-500/30'
+                    : 'bg-amber-50 border-amber-200'
+                }`}
+              >
+                <p className="text-xs text-amber-400 font-medium leading-relaxed">
+                  Tetap wajib Photo Check-In saat tiba di kantor. Selama PENDING/APPROVED, tercatat sebagai Izin Telat (0 menit telat).
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                  <div className="min-w-0 overflow-hidden">
+                    <label className="block text-xs font-medium mb-1">
+                      Tanggal Mulai
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={startDate}
+                      onChange={(e) => {
+                        setStartDate(e.target.value);
+                        setEndDate(e.target.value);
+                      }}
+                      className={`${responsiveInputBase} font-mono ${inputCls}`}
+                    />
+                  </div>
+                  <div className="min-w-0 overflow-hidden">
+                    <label className="block text-xs font-medium mb-1">
+                      Estimasi Jam Tiba (WIB) *
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      data-testid="late-estimated-arrival-input"
+                      value={estimatedArrivalTime}
+                      onChange={(e) => setEstimatedArrivalTime(e.target.value)}
+                      className={`${responsiveInputBase} font-mono ${inputCls}`}
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* 3B. Tukar Off (Event) Worked Date Input */}
+            {requestType === 'SWAP_OFF' && (
+              <div
+                data-testid="swap-off-worked-date-section"
+                className={`p-3 rounded-xl border space-y-2.5 overflow-hidden min-w-0 ${
+                  isDark
+                    ? 'bg-teal-500/10 border-teal-500/30'
+                    : 'bg-teal-50 border-teal-200'
+                }`}
+              >
+                <p className="text-xs text-teal-400 font-medium leading-relaxed">
+                  Pengganti libur karena bertugas event di hari libur/weekend. Tidak memotong cuti tahunan &amp; otomatis masuk Calendar saat APPROVED.
+                </p>
+                <div className="min-w-0 overflow-hidden">
+                  <label className="block text-xs font-semibold mb-1">
+                    Tanggal Masuk Event *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    data-testid="swap-off-worked-date-input"
+                    value={workedDate}
+                    onChange={(e) => setWorkedDate(e.target.value)}
+                    className={`${responsiveInputBase} font-mono ${inputCls}`}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* 4. Date Range for Multi-day Leave/Sick/Urgent/Swap Off */}
+            {requestType !== 'LATE' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+                <div className="min-w-0 overflow-hidden">
+                  <label className="block text-xs font-medium mb-1 truncate">
+                    {requestType === 'SWAP_OFF'
+                      ? 'Tanggal Libur Pengganti *'
+                      : 'Tanggal Mulai'}
                   </label>
                   <input
                     type="date"
@@ -594,321 +674,254 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     value={startDate}
                     onChange={(e) => {
                       setStartDate(e.target.value);
-                      setEndDate(e.target.value);
+                      if (endDate < e.target.value) setEndDate(e.target.value);
                     }}
-                    className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                    className={`${responsiveInputBase} font-mono ${inputCls}`}
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Estimasi Jam Tiba (WIB) *
-                  </label>
+                <div className="min-w-0 overflow-hidden">
+                  <div className="flex items-center justify-between gap-1 mb-1">
+                    <label className="block text-xs font-medium truncate">
+                      Tanggal Selesai
+                    </label>
+                    <span className="text-[10px] font-mono text-[#00B4D8] shrink-0">
+                      {requestedDays} Hari
+                    </span>
+                  </div>
                   <input
-                    type="time"
+                    type="date"
                     required
-                    data-testid="late-estimated-arrival-input"
-                    value={estimatedArrivalTime}
-                    onChange={(e) => setEstimatedArrivalTime(e.target.value)}
-                    className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                    min={startDate}
+                    value={endDate}
+                    onChange={(e) => setEndDate(e.target.value)}
+                    className={`${responsiveInputBase} font-mono ${inputCls}`}
                   />
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* 3B. Tukar Off (Event) Worked Date Input */}
-          {requestType === 'SWAP_OFF' && (
-            <div
-              data-testid="swap-off-worked-date-section"
-              className={`p-3.5 rounded-xl border space-y-2.5 ${
-                isDark
-                  ? 'bg-teal-500/10 border-teal-500/30'
-                  : 'bg-teal-50 border-teal-200'
-              }`}
-            >
-              <p className="text-xs text-teal-400 font-semibold leading-relaxed">
-                Tukar Off untuk karyawan yang bertugas saat hari libur / weekend karena event:{' '}
-                <strong>tidak memotong jatah Cuti Tahunan (12 hari/tahun)</strong>, tidak dihitung Alpa/Telat selama PENDING/APPROVED, dan otomatis tampil di Calendar kantor saat APPROVED.
-              </p>
-              <div>
-                <label className="block text-xs font-semibold mb-1">
-                  Tanggal Masuk Event (Hari Libur / Weekend) *
-                </label>
-                <input
-                  type="date"
-                  required
-                  data-testid="swap-off-worked-date-input"
-                  value={workedDate}
-                  onChange={(e) => setWorkedDate(e.target.value)}
-                  className={`w-full sm:max-w-xs px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* 4. Date Range for Multi-day Leave/Sick/Urgent/Swap Off */}
-          {requestType !== 'LATE' && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  {requestType === 'SWAP_OFF'
-                    ? 'Tanggal Mulai Libur Pengganti *'
-                    : 'Tanggal Mulai'}
-                </label>
-                <input
-                  type="date"
-                  required
-                  value={startDate}
-                  onChange={(e) => {
-                    setStartDate(e.target.value);
-                    if (endDate < e.target.value) setEndDate(e.target.value);
-                  }}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  {requestType === 'SWAP_OFF'
-                    ? `Tanggal Selesai Libur Pengganti (${requestedDays} Hari) *`
-                    : `Tanggal Selesai (${requestedDays} Hari)`}
-                </label>
-                <input
-                  type="date"
-                  required
-                  min={startDate}
-                  value={endDate}
-                  onChange={(e) => setEndDate(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* 5. Reason */}
-          <div>
-            <label className="block text-xs font-medium mb-1">
-              {requestType === 'SWAP_OFF'
-                ? 'Nama Event / Alasan Tukar Off *'
-                : 'Alasan Pengajuan & Keterangan Handover *'}
-            </label>
-            <textarea
-              rows={2}
-              required
-              data-testid="leave-reason-textarea"
-              value={reason}
-              onChange={(e) => setReason(e.target.value)}
-              placeholder={
-                requestType === 'LATE'
-                  ? 'Contoh: Kereta gangguan sinyal / ban bocor, sudah izin ke grup WA tim...'
-                  : requestType === 'SWAP_OFF'
-                  ? 'Contoh: Masuk kerja Event Launching Klien X di JCC pada hari Sabtu/Minggu...'
-                  : 'Jelaskan alasan pengajuan dan personel backup tugas...'
-              }
-              className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
-            />
-          </div>
-
-          {/* 6. Attachment Upload (`portal-attachments/leave-attachments/`) */}
-          <div>
-            <label className="block text-xs font-medium mb-1">
-              {requestType === 'LATE'
-                ? 'Upload Screenshot Bukti Izin WhatsApp (Wajib) *'
-                : requestType === 'SICK' && hasDoctorNote
-                ? 'Upload Foto / Scan Surat Dokter (Wajib) *'
-                : requestType === 'URGENT_LEAVE'
-                ? 'Upload Bukti Lampiran Izin Urgent (Wajib) *'
-                : requestType === 'SWAP_OFF'
-                ? 'Upload Bukti / Jadwal Event (Wajib) *'
-                : 'Lampiran Dokumen Pendukung (Opsional)'}
-            </label>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*,.pdf"
-              onChange={handleFileSelect}
-              className="hidden"
-            />
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                data-testid="leave-upload-attachment-btn"
-                onClick={() => fileInputRef.current?.click()}
-                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 cursor-pointer ${
-                  isDark
-                    ? 'bg-slate-950 border-slate-700 text-[#00B4D8] hover:border-[#00B4D8]'
-                    : 'bg-slate-50 border-slate-300 text-[#0277BD] hover:border-[#0277BD]'
-                }`}
-              >
-                <UploadCloud className="w-4 h-4 shrink-0" />
-                <span>
-                  {attachmentFile ? 'Ganti File Lampiran' : 'Pilih Foto / Dokumen'}
-                </span>
-              </button>
-              {attachmentFile && (
-                <span className="text-xs font-mono text-emerald-400 truncate max-w-[240px]">
-                  {attachmentFile.name}
-                </span>
-              )}
-              {isAttachmentRequired && !attachmentFile && (
-                <span className="text-[11px] text-amber-400">
-                  * Wajib dilampirkan
-                </span>
-              )}
-            </div>
-            {attachmentPreviewUrl && (
-              <div className="mt-2">
-                <img
-                  src={attachmentPreviewUrl}
-                  alt="Preview Lampiran"
-                  className="max-h-36 rounded-lg border border-slate-700 object-contain"
-                />
               </div>
             )}
-          </div>
 
-          {errorMsg && (
-            <div
-              data-testid="leave-modal-error"
-              className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 flex items-start gap-2"
-            >
-              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-              <span>{errorMsg}</span>
+            {/* 5. Reason */}
+            <div className="min-w-0 overflow-hidden">
+              <label className="block text-xs font-medium mb-1">
+                Alasan &amp; Handover Tugas *
+              </label>
+              <textarea
+                rows={2}
+                required
+                data-testid="leave-reason-textarea"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                placeholder="Tulis alasan & backup tugas..."
+                className={`${responsiveInputBase} ${inputCls}`}
+              />
             </div>
-          )}
 
-          {successMsg && (
-            <div
-              data-testid="leave-modal-success"
-              className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 flex items-start gap-2"
-            >
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <span>{successMsg}</span>
-            </div>
-          )}
-
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-700/40">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl text-xs font-semibold bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
-            >
-              Tutup
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              data-testid="submit-leave-request-btn"
-              className="px-5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 inline-flex items-center gap-2 shadow-md cursor-pointer"
-            >
-              {isSubmitting ? (
-                <>
-                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                  <span>Mengirim Pengajuan...</span>
-                </>
-              ) : (
-                <>
-                  <FileCheck2 className="w-3.5 h-3.5" />
-                  <span>Kirim Pengajuan</span>
-                </>
+            {/* 6. Attachment Upload (`portal-attachments/leave-attachments/`) */}
+            <div className="min-w-0 overflow-hidden">
+              <label className="block text-xs font-medium mb-1">
+                {requestType === 'LATE'
+                  ? 'Bukti Izin WA (Wajib) *'
+                  : isAttachmentRequired
+                  ? 'Lampiran Bukti (Wajib) *'
+                  : 'Lampiran Bukti (Opsional)'}
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,.pdf"
+                onChange={handleFileSelect}
+                className="hidden"
+              />
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  data-testid="leave-upload-attachment-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 cursor-pointer ${
+                    isDark
+                      ? 'bg-slate-950 border-slate-700 text-[#00B4D8] hover:border-[#00B4D8]'
+                      : 'bg-slate-50 border-slate-300 text-[#0277BD] hover:border-[#0277BD]'
+                  }`}
+                >
+                  <UploadCloud className="w-4 h-4 shrink-0" />
+                  <span>
+                    {attachmentFile ? 'Ganti Lampiran' : 'Pilih Foto / Dokumen'}
+                  </span>
+                </button>
+                {attachmentFile && (
+                  <span className="text-xs font-mono text-emerald-400 truncate max-w-full">
+                    {attachmentFile.name}
+                  </span>
+                )}
+                {isAttachmentRequired && !attachmentFile && (
+                  <span className="text-[11px] text-amber-400">
+                    * Wajib dilampirkan
+                  </span>
+                )}
+              </div>
+              {attachmentPreviewUrl && (
+                <div className="mt-2">
+                  <img
+                    src={attachmentPreviewUrl}
+                    alt="Preview Lampiran"
+                    className="max-h-32 max-w-full rounded-lg border border-slate-700 object-contain"
+                  />
+                </div>
               )}
-            </button>
-          </div>
-        </form>
+            </div>
 
-        {/* Employee Personal Submission History */}
-        {myRequests.length > 0 && (
-          <div className="pt-3 border-t border-slate-700/40 space-y-2">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-[#00B4D8]">
-              Riwayat Pengajuan Saya ({myRequests.length})
-            </h3>
-            <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-              {myRequests.map((req) => {
-                const st: LeaveRequestApprovalStatus =
-                  req.approvalStatus ||
-                  (req.status === 'Rejected'
-                    ? 'REJECTED'
-                    : req.status === 'Pending'
-                    ? 'PENDING'
-                    : 'APPROVED');
-                return (
-                  <div
-                    key={req.id}
-                    className={`p-2.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
-                      isDark
-                        ? 'bg-slate-950/70 border-slate-800'
-                        : 'bg-slate-50 border-slate-200'
-                    }`}
-                  >
-                    <div className="space-y-0.5 min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-bold">
-                          {formatLeaveBadgeTitle(
-                            req.requestType || 'ANNUAL_LEAVE',
-                            req.hasDoctorNote
-                          )}
-                        </span>
-                        <span className="font-mono text-[11px] text-[#00B4D8]">
-                          {req.requestType === 'SWAP_OFF' && req.workedDate
-                            ? `Masuk Event: ${req.workedDate} → Libur: `
-                            : ''}
-                          {req.startDate}
-                          {req.endDate && req.endDate !== req.startDate
-                            ? ` s/d ${req.endDate}`
-                            : ''}
-                          {req.estimatedArrivalTime
-                            ? ` · Est. ${req.estimatedArrivalTime} WIB`
-                            : ''}
+            {errorMsg && (
+              <div
+                data-testid="leave-modal-error"
+                className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 flex items-start gap-2"
+              >
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">{errorMsg}</span>
+              </div>
+            )}
+
+            {successMsg && (
+              <div
+                data-testid="leave-modal-success"
+                className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-300 flex items-start gap-2"
+              >
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <span className="min-w-0 break-words">{successMsg}</span>
+              </div>
+            )}
+          </form>
+
+          {/* Employee Personal Submission History */}
+          {myRequests.length > 0 && (
+            <div className="pt-3 border-t border-slate-700/40 space-y-2 min-w-0">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#00B4D8]">
+                Riwayat Pengajuan Saya ({myRequests.length})
+              </h3>
+              <div className="space-y-2 max-h-44 overflow-y-auto overflow-x-hidden pr-1">
+                {myRequests.map((req) => {
+                  const st: LeaveRequestApprovalStatus =
+                    req.approvalStatus ||
+                    (req.status === 'Rejected'
+                      ? 'REJECTED'
+                      : req.status === 'Pending'
+                      ? 'PENDING'
+                      : 'APPROVED');
+                  return (
+                    <div
+                      key={req.id}
+                      className={`p-2.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 overflow-hidden min-w-0 ${
+                        isDark
+                          ? 'bg-slate-950/70 border-slate-800'
+                          : 'bg-slate-50 border-slate-200'
+                      }`}
+                    >
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold">
+                            {formatLeaveBadgeTitle(
+                              req.requestType || 'ANNUAL_LEAVE',
+                              req.hasDoctorNote
+                            )}
+                          </span>
+                          <span className="font-mono text-[11px] text-[#00B4D8] break-all">
+                            {req.requestType === 'SWAP_OFF' && req.workedDate
+                              ? `Event: ${req.workedDate} → Libur: `
+                              : ''}
+                            {req.startDate}
+                            {req.endDate && req.endDate !== req.startDate
+                              ? ` s/d ${req.endDate}`
+                              : ''}
+                            {req.estimatedArrivalTime
+                              ? ` · Est. ${req.estimatedArrivalTime} WIB`
+                              : ''}
+                          </span>
+                        </div>
+                        <p className={`text-[11px] break-words ${mutedText}`}>
+                          {req.reason}
+                        </p>
+                        <p className="text-[10px] font-mono text-sky-400">
+                          {st === 'PENDING'
+                            ? 'Menunggu Approval Pak Rio / Ibu Hilda'
+                            : `Approval Pak Rio / Ibu Hilda${
+                                req.reviewedBy || req.approvedByExec
+                                  ? ` (${req.reviewedBy || req.approvedByExec})`
+                                  : ''
+                              }`}
+                        </p>
+                        {req.reviewNote && (
+                          <p className="text-[11px] text-amber-400 break-words">
+                            Catatan ({req.reviewedBy || 'Pak Rio / Ibu Hilda'}):{' '}
+                            {req.reviewNote}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {req.attachmentUrl && (
+                          <a
+                            href={req.attachmentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-1 rounded text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] inline-flex items-center gap-1"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            <span>Bukti</span>
+                          </a>
+                        )}
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                            st === 'APPROVED'
+                              ? 'bg-emerald-500/20 text-emerald-400'
+                              : st === 'REJECTED'
+                              ? 'bg-rose-500/20 text-rose-400'
+                              : 'bg-amber-500/20 text-amber-400'
+                          }`}
+                        >
+                          {st}
                         </span>
                       </div>
-                      <p className={`text-[11px] break-words ${mutedText}`}>
-                        {req.reason}
-                      </p>
-                      <p className="text-[10px] font-mono text-sky-400">
-                        {st === 'PENDING'
-                          ? 'Menunggu Approval Pak Rio / Ibu Hilda'
-                          : `Approval Pak Rio / Ibu Hilda${
-                              req.reviewedBy || req.approvedByExec
-                                ? ` (${req.reviewedBy || req.approvedByExec})`
-                                : ''
-                            }`}
-                      </p>
-                      {req.reviewNote && (
-                        <p className="text-[11px] text-amber-400">
-                          Catatan ({req.reviewedBy || 'Pak Rio / Ibu Hilda'}):{' '}
-                          {req.reviewNote}
-                        </p>
-                      )}
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {req.attachmentUrl && (
-                        <a
-                          href={req.attachmentUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-2 py-1 rounded text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] inline-flex items-center gap-1"
-                        >
-                          <ExternalLink className="w-3 h-3" />
-                          <span>Bukti</span>
-                        </a>
-                      )}
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                          st === 'APPROVED'
-                            ? 'bg-emerald-500/20 text-emerald-400'
-                            : st === 'REJECTED'
-                            ? 'bg-rose-500/20 text-rose-400'
-                            : 'bg-amber-500/20 text-amber-400'
-                        }`}
-                      >
-                        {st}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        )}
+          )}
+        </div>
+
+        {/* Sticky Footer: 2 Equal Columns Across All Screen Sizes */}
+        <div
+          className={`shrink-0 px-4 sm:px-6 py-3.5 border-t grid grid-cols-2 gap-2.5 ${
+            isDark
+              ? 'bg-slate-900/95 border-slate-800'
+              : 'bg-white/95 border-slate-200'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 text-center cursor-pointer"
+          >
+            Batal
+          </button>
+          <button
+            type="submit"
+            form="leave-request-form"
+            disabled={isSubmitting}
+            data-testid="submit-leave-request-btn"
+            className="w-full py-2.5 px-3 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 inline-flex items-center justify-center gap-1.5 shadow-md cursor-pointer"
+          >
+            {isSubmitting ? (
+              <>
+                <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span className="truncate">Mengirim...</span>
+              </>
+            ) : (
+              <>
+                <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Kirim Pengajuan</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
     </div>
   );

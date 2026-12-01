@@ -143,6 +143,10 @@ import {
   findVehicleBookingConflict,
   buildVehicleBookingWhatsAppUrl,
   LATE_RULE_SUBTEXT,
+  isHildaExclusiveAccount,
+  sanitizeAvatarOutfitForUser,
+  getAvailableOutfitOptionsForUser,
+  mapSupabasePersonnelToStaffRecord,
 } from './futariLogic';
 
 test('Database updates: Dina Pratiwi is completely removed, Andri and Tohir (Talent Leaders, JKT) are added', () => {
@@ -2894,4 +2898,87 @@ test('SWAP_OFF (Tukar Off Event): validation, non-deduction of annual quota, pay
   assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Tukar Off (Event) [APPROVED]'));
   assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Approval Pak Rio / Ibu Hilda: M Rio Antoni'));
   assert.ok(String(syncedApprovedLogs[0].overtimeNote).includes('Pengganti Masuk Event: 2026-11-29'));
+});
+
+test('Custom Avatar Outfits: Polkadot Ungu strictly exclusive to Ibu Hilda & Striped Shirt available to all employees', () => {
+  const hildasari = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_hildasari')!;
+  const ade = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pm_ade')!;
+  const rio = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_rio')!;
+  const nugi = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_nugi')!;
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+
+  // 1. Exclusive account check
+  assert.equal(isHildaExclusiveAccount(hildasari), true);
+  assert.equal(isHildaExclusiveAccount({ name: 'Hilda', email: 'hilda.futari@gmail.com' }), true);
+  assert.equal(isHildaExclusiveAccount(ade), false);
+  assert.equal(isHildaExclusiveAccount(rio), false);
+  assert.equal(isHildaExclusiveAccount(nugi), false);
+  assert.equal(isHildaExclusiveAccount(ferdy), false);
+
+  // 2. Dropdown options: Ibu Hilda sees polkadot_purple & striped_shirt; others ONLY see striped_shirt (NOT polkadot_purple)
+  const hildaOptions = getAvailableOutfitOptionsForUser(hildasari).map((o) => o.value);
+  assert.ok(hildaOptions.includes('polkadot_purple'));
+  assert.ok(hildaOptions.includes('striped_shirt'));
+
+  for (const otherUser of [ade, rio, nugi, ferdy]) {
+    const opts = getAvailableOutfitOptionsForUser(otherUser).map((o) => o.value);
+    assert.ok(opts.includes('striped_shirt'), `${otherUser.name} must be able to pick striped_shirt`);
+    assert.ok(!opts.includes('polkadot_purple'), `${otherUser.name} must NOT see polkadot_purple`);
+  }
+
+  // 3. Ibu Hilda saving polkadot_purple persists and roundtrips through Supabase metadata
+  const afterHildaPolkadot = updateOwnProfileSelfService(
+    SEED_FUTARI_STAFF_FIXTURE,
+    hildasari.staffId,
+    {
+      avatar3DConfig: {
+        outfitType: 'polkadot_purple',
+      },
+    }
+  );
+  const updatedHilda = afterHildaPolkadot.find((s) => s.staffId === hildasari.staffId)!;
+  assert.equal(updatedHilda.avatar3DConfig?.outfitType, 'polkadot_purple');
+  assert.equal(updatedHilda.avatar3DConfig?.shirtColor, '#7C3AED');
+
+  const encodedHildaMeta = encodePersonnelAvatarUrlWithMetadata(null, {
+    avatar3DConfig: updatedHilda.avatar3DConfig,
+  });
+  const mappedHildaFromDb = mapSupabasePersonnelToStaffRecord({
+    id: 'exec_hildasari',
+    name: hildasari.name,
+    email: hildasari.email,
+    role: hildasari.role,
+    division: hildasari.division,
+    avatar_url: encodedHildaMeta,
+  });
+  assert.equal(getStaffAvatar3DConfig(mappedHildaFromDb).outfitType, 'polkadot_purple');
+
+  // 4. Non-Hilda user attempting to save or decode polkadot_purple is strictly sanitized to formal_shirt
+  const afterAdeAttempt = updateOwnProfileSelfService(
+    SEED_FUTARI_STAFF_FIXTURE,
+    ade.staffId,
+    {
+      avatar3DConfig: {
+        outfitType: 'polkadot_purple',
+      },
+    }
+  );
+  const updatedAdeBlocked = afterAdeAttempt.find((s) => s.staffId === ade.staffId)!;
+  assert.equal(updatedAdeBlocked.avatar3DConfig?.outfitType, 'formal_shirt');
+  assert.equal(sanitizeAvatarOutfitForUser('polkadot_purple', rio), 'formal_shirt');
+
+  // 5. Striped Shirt (Kemeja Bergaris) works and persists for Ibu Ade, Pak Rio, and all employees
+  const afterAdeStriped = updateOwnProfileSelfService(
+    SEED_FUTARI_STAFF_FIXTURE,
+    ade.staffId,
+    {
+      avatar3DConfig: {
+        outfitType: 'striped_shirt',
+        shirtColor: '#0284C7',
+      },
+    }
+  );
+  const updatedAdeStriped = afterAdeStriped.find((s) => s.staffId === ade.staffId)!;
+  assert.equal(updatedAdeStriped.avatar3DConfig?.outfitType, 'striped_shirt');
+  assert.equal(getStaffAvatar3DConfig(updatedAdeStriped).outfitType, 'striped_shirt');
 });

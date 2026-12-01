@@ -82,7 +82,6 @@ import {
   canSelectHistoricalPayrollCycle,
   calculatePettyCashSummary,
   formatIDR,
-  OVERTIME_RATE_PER_HOUR,
   canViewAllPettyCash,
   filterVisibleEventsForUser,
   filterVisiblePettyCashExpenses,
@@ -289,6 +288,15 @@ export default function App() {
     }
     return false;
   });
+  const [isInitializing, setIsInitializing] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autostart') === '1') return false;
+    }
+    return true;
+  });
+  const isExplicitAuthInProgressRef = useRef<boolean>(false);
+  const clockOutFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const splashTimerRef = useRef<number | null>(null);
 
@@ -1780,7 +1788,18 @@ export default function App() {
     return resolvedStaff;
   };
 
-  // Initialize Supabase Auth session listener & load personnel directory on mount
+  const preloadInitialPortalData = async () => {
+    await Promise.allSettled([
+      fetchAttendanceFromSupabase(),
+      fetchLeaveRequestsFromSupabase(),
+      fetchPettyCashMasterDetailFromSupabase(),
+      fetchVehicleBookingsFromSupabase(),
+      fetchVehiclesFromSupabase(),
+      fetchTasksFromSupabase(),
+    ]);
+  };
+
+  // Initialize Supabase Auth session listener & load personnel directory + initial user data BEFORE rendering Dashboard
   useEffect(() => {
     let isMounted = true;
 
@@ -1811,15 +1830,22 @@ export default function App() {
             activeUser.user_metadata?.name || activeUser.user_metadata?.full_name
           );
           if (staff && isMounted) {
-            setIsAuthenticated(true);
+            await preloadInitialPortalData();
+            if (isMounted) {
+              setIsAuthenticated(true);
+            }
           }
         }
       } catch {
         // Ignore session bootstrap errors when unauthenticated
+      } finally {
+        if (isMounted) {
+          setIsInitializing(false);
+        }
       }
     };
 
-    loadDirectoryAndBootstrapSession();
+    void loadDirectoryAndBootstrapSession();
 
     const {
       data: { subscription },
@@ -1829,6 +1855,7 @@ export default function App() {
         setCurrentUserProfile(null);
         setUserRole('');
         setIsAuthenticated(false);
+        setIsInitializing(false);
         setIsGoogleConnected(false);
         setCheckInSuccessData(null);
         setUploadedCheckInFile(null);
@@ -1837,11 +1864,18 @@ export default function App() {
         setCheckInError('');
         return;
       }
+      // Skip race condition while handleEmailLogin / handleEmailRegister is orchestrating loading screen
+      if (isExplicitAuthInProgressRef.current) {
+        return;
+      }
       if (
         (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
         session.user.email
       ) {
         try {
+          if (event === 'SIGNED_IN') {
+            setIsInitializing(true);
+          }
           const staff = await fetchAndApplySupabasePersonnelProfile(
             session.user.email,
             session.user.id,
@@ -1849,10 +1883,19 @@ export default function App() {
               session.user.user_metadata?.full_name
           );
           if (staff && isMounted) {
-            setIsAuthenticated(true);
+            if (event === 'SIGNED_IN') {
+              await preloadInitialPortalData();
+            }
+            if (isMounted) {
+              setIsAuthenticated(true);
+            }
           }
         } catch {
           // Handled in explicit login flow
+        } finally {
+          if (isMounted && event === 'SIGNED_IN') {
+            setIsInitializing(false);
+          }
         }
       }
     });
@@ -1926,6 +1969,7 @@ export default function App() {
     }
 
     setIsAuthSubmitting(true);
+    isExplicitAuthInProgressRef.current = true;
     try {
       let { data: authData, error: authError } =
         await supabase.auth.signInWithPassword({
@@ -1967,16 +2011,20 @@ export default function App() {
 
           // If Supabase Auth session could not be migrated via old password, still allow login via verified `personnel` password
           if (authError || !authData.user) {
+            setIsInitializing(true);
             const resolvedStaff = await fetchAndApplySupabasePersonnelProfile(
               cleanEmail,
               matchedStaff.id,
               matchedStaff.name
             );
             if (resolvedStaff) {
-              setIsAuthenticated(true);
               triggerSplashTransition();
+              await preloadInitialPortalData();
+              setIsAuthenticated(true);
+              setIsInitializing(false);
               return;
             }
+            setIsInitializing(false);
           }
         }
       }
@@ -1988,6 +2036,9 @@ export default function App() {
         );
         return;
       }
+
+      // Activate loading screen BEFORE Dashboard can mount
+      setIsInitializing(true);
 
       const authenticatedEmail = authData.user.email || cleanEmail;
       // Persist the user's verified login password into their `personnel` metadata if not yet stored
@@ -2025,14 +2076,17 @@ export default function App() {
       );
 
       if (resolvedStaff) {
-        setIsAuthenticated(true);
         triggerSplashTransition();
+        await preloadInitialPortalData();
+        setIsAuthenticated(true);
       }
     } catch (err: any) {
       setLoginError(
         err?.message || 'Gagal autentikasi dengan Supabase Auth.'
       );
     } finally {
+      isExplicitAuthInProgressRef.current = false;
+      setIsInitializing(false);
       setIsAuthSubmitting(false);
     }
   };
@@ -2055,6 +2109,7 @@ export default function App() {
     }
 
     setIsAuthSubmitting(true);
+    isExplicitAuthInProgressRef.current = true;
     try {
       const { data: signUpData, error: signUpError } =
         await supabase.auth.signUp({
@@ -2068,6 +2123,7 @@ export default function App() {
       }
 
       if (signUpData.user) {
+        setIsInitializing(true);
         // Check if user already exists in `personnel`, otherwise insert default record
         const { data: existingRow } = await supabase
           .from('personnel')
@@ -2101,8 +2157,9 @@ export default function App() {
         );
 
         if (resolvedStaff) {
-          setIsAuthenticated(true);
           triggerSplashTransition();
+          await preloadInitialPortalData();
+          setIsAuthenticated(true);
         }
       }
     } catch (err: any) {
@@ -2110,6 +2167,8 @@ export default function App() {
         err?.message || 'Gagal mendaftarkan akun baru di Supabase.'
       );
     } finally {
+      isExplicitAuthInProgressRef.current = false;
+      setIsInitializing(false);
       setIsAuthSubmitting(false);
     }
   };
@@ -2375,8 +2434,8 @@ export default function App() {
       avatarColor:
         updates.avatarColor ?? updatedTarget.avatarColor ?? currentUser.avatarColor,
       avatar3DConfig:
-        updates.avatar3DConfig ??
         updatedTarget.avatar3DConfig ??
+        updates.avatar3DConfig ??
         currentUser.avatar3DConfig,
       allowedAttendanceViewerIds:
         updates.allowedAttendanceViewerIds ??
@@ -5133,6 +5192,85 @@ export default function App() {
   `;
 
   // ---------------------------------------------------------------------------
+  // 0. FULL-SCREEN LOADING / SPLASH GATE (BLOCKS DASHBOARD MOUNT UNTIL DATA READY)
+  // ---------------------------------------------------------------------------
+  if (isInitializing || (isAuthenticated && isSplashing)) {
+    const hasResolvedProfile = Boolean(currentUserProfile);
+    return (
+      <div
+        data-testid="futari-splash-screen"
+        className={`min-h-screen w-full flex flex-col items-center justify-center p-6 ${
+          isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'
+        }`}
+      >
+        <style data-testid="futari-custom-scrollbar-style">{customScrollbarStyles}</style>
+        <motion.div
+          initial={{ scale: 0.94, opacity: 0.92, y: 8 }}
+          animate={{ scale: 1, opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: 'easeOut' }}
+          className={`max-w-md w-full p-8 sm:p-10 rounded-3xl flex flex-col items-center text-center space-y-6 ${surfaceCard}`}
+        >
+          <motion.div
+            animate={{
+              scale: [1, 1.08, 1],
+              filter: [
+                'drop-shadow(0 0 8px rgba(0,180,216,0.35))',
+                'drop-shadow(0 0 22px rgba(0,180,216,0.75))',
+                'drop-shadow(0 0 8px rgba(0,180,216,0.35))',
+              ],
+            }}
+            transition={{
+              duration: 1.6,
+              repeat: Infinity,
+              ease: 'easeInOut',
+            }}
+            className="p-4 rounded-2xl bg-[#00B4D8]/10 border border-[#00B4D8]/30"
+          >
+            <img
+              src="logoFUTARI-1_5.png"
+              alt="Futari Logo"
+              data-testid="splash-logo"
+              className="h-14 sm:h-16 object-contain"
+            />
+          </motion.div>
+
+          <div className="space-y-2">
+            <p className="text-[11px] font-mono uppercase tracking-widest text-[#00B4D8] font-bold">
+              FUTARI ENTERPRISE OPERATIONS PORTAL
+            </p>
+            <h1
+              data-testid="splash-greeting-text"
+              className="text-xl sm:text-2xl font-bold font-display tracking-tight"
+            >
+              {hasResolvedProfile
+                ? splashConfig.greetingText
+                : 'Memuat Sesi & Data Operasional...'}
+            </h1>
+            <p className={`text-xs ${mutedText}`}>
+              {hasResolvedProfile
+                ? `${currentUser.role} · ${currentUser.divisionLabel} (${currentUser.branch})`
+                : 'Menyiapkan profil karyawan, log absensi, dan kuota cuti...'}
+            </p>
+          </div>
+
+          <div className="w-48 h-1.5 rounded-full overflow-hidden bg-slate-700/30">
+            <motion.div
+              initial={{ width: '15%' }}
+              animate={{ width: '100%' }}
+              transition={{
+                duration: isInitializing ? 1.4 : 1.9,
+                repeat: isInitializing ? Infinity : 0,
+                ease: 'easeInOut',
+              }}
+              className="h-full rounded-full bg-gradient-to-r from-[#0277BD] to-[#00B4D8]"
+            />
+          </div>
+        </motion.div>
+      </div>
+    );
+  }
+
+  // ---------------------------------------------------------------------------
   // LOGIN SCREEN (SUPABASE AUTH EMAIL/PASSWORD FORM ONLY)
   // ---------------------------------------------------------------------------
   if (!isAuthenticated) {
@@ -5277,89 +5415,11 @@ export default function App() {
   }
 
   // ---------------------------------------------------------------------------
-  // AUTHENTICATED PORTAL SHELL (DESKTOP LEFT SIDEBAR + MOBILE BOTTOM NAV + SPLASH)
+  // AUTHENTICATED PORTAL SHELL (DESKTOP LEFT SIDEBAR + MOBILE BOTTOM NAV)
   // ---------------------------------------------------------------------------
   return (
     <div className={`min-h-screen flex flex-col md:flex-row ${themeBg}`}>
       <style data-testid="futari-custom-scrollbar-style">{customScrollbarStyles}</style>
-
-      {/* Full-Screen Splash Screen & Welcome Animation (2.2s duration on Login) */}
-      <AnimatePresence>
-        {isSplashing && (
-          <motion.div
-            key="futari-welcome-splash"
-            data-testid="futari-splash-screen"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0, scale: 1.03 }}
-            transition={{ duration: 0.45, ease: 'easeInOut' }}
-            className={`fixed inset-0 z-[100] flex flex-col items-center justify-center p-6 backdrop-blur-xl ${
-              isDark
-                ? 'bg-slate-950/90 text-slate-100'
-                : 'bg-white/85 text-slate-900'
-            }`}
-          >
-            <motion.div
-              initial={{ scale: 0.85, opacity: 0, y: 16 }}
-              animate={{ scale: 1, opacity: 1, y: 0 }}
-              exit={{ scale: 0.96, opacity: 0, y: -12 }}
-              transition={{ duration: 0.45, ease: 'easeOut' }}
-              className={`max-w-md w-full p-8 sm:p-10 rounded-3xl flex flex-col items-center text-center space-y-6 ${surfaceCard}`}
-            >
-              <motion.div
-                animate={{
-                  scale: [1, 1.08, 1],
-                  filter: [
-                    'drop-shadow(0 0 8px rgba(0,180,216,0.35))',
-                    'drop-shadow(0 0 22px rgba(0,180,216,0.75))',
-                    'drop-shadow(0 0 8px rgba(0,180,216,0.35))',
-                  ],
-                }}
-                transition={{
-                  duration: 1.6,
-                  repeat: Infinity,
-                  ease: 'easeInOut',
-                }}
-                className="p-4 rounded-2xl bg-[#00B4D8]/10 border border-[#00B4D8]/30"
-              >
-                <img
-                  src="logoFUTARI-1_5.png"
-                  alt="Futari Logo"
-                  data-testid="splash-logo"
-                  className="h-14 sm:h-16 object-contain"
-                />
-              </motion.div>
-
-              <div className="space-y-2">
-                <p className="text-[11px] font-mono uppercase tracking-widest text-[#00B4D8] font-bold">
-                  FUTARI ENTERPRISE OPERATIONS PORTAL
-                </p>
-                <motion.h1
-                  initial={{ opacity: 0, y: 8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ delay: 0.15, duration: 0.35 }}
-                  data-testid="splash-greeting-text"
-                  className="text-xl sm:text-2xl font-bold font-display tracking-tight"
-                >
-                  {splashConfig.greetingText}
-                </motion.h1>
-                <p className={`text-xs ${mutedText}`}>
-                  {currentUser.role} · {currentUser.divisionLabel} ({currentUser.branch})
-                </p>
-              </div>
-
-              <div className="w-48 h-1.5 rounded-full overflow-hidden bg-slate-700/30">
-                <motion.div
-                  initial={{ width: '0%' }}
-                  animate={{ width: '100%' }}
-                  transition={{ duration: 2.0, ease: 'easeInOut' }}
-                  className="h-full rounded-full bg-gradient-to-r from-[#0277BD] to-[#00B4D8]"
-                />
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
 
       {/* Desktop Fixed Left Sidebar Navigation (Glassmorphism) */}
       <aside
@@ -6744,8 +6804,11 @@ export default function App() {
                   >
                     {attendanceExportTotals.totalOvertimeHours} Jam
                   </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    {formatIDR(attendanceExportTotals.totalOvertimePay)}
+                  <p
+                    title="Weekday >=20:00 · Weekend >=17:00"
+                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
+                  >
+                    Weekday &gt;=20:00 · Weekend &gt;=17:00
                   </p>
                 </div>
 
@@ -7281,7 +7344,7 @@ export default function App() {
                     </p>
                   </div>
                   <span className="text-xs font-mono tabular-nums text-[#00B4D8] shrink-0">
-                    Tarif Lembur (&gt;=20:00 / Weekend &gt;=17:00): {formatIDR(OVERTIME_RATE_PER_HOUR)}/jam
+                    Weekday &gt;=20:00 · Weekend &gt;=17:00
                   </span>
                 </div>
 
@@ -7395,8 +7458,7 @@ export default function App() {
                                 </span>
                                 {log.overtimeHours > 0 && (
                                   <div className="text-[11px] font-semibold text-emerald-400">
-                                    +{log.overtimeHours} Jam Lembur (
-                                    {formatIDR(log.overtimePay)})
+                                    +{log.overtimeHours} Jam Lembur
                                   </div>
                                 )}
                               </td>
@@ -7484,8 +7546,7 @@ export default function App() {
                               {attendanceExportTotals.totalRegularHours} Jam Kerja
                             </div>
                             <div className="text-[11px] text-emerald-400">
-                              {attendanceExportTotals.totalOvertimeHours} Jam Lembur (
-                              {formatIDR(attendanceExportTotals.totalOvertimePay)})
+                              {attendanceExportTotals.totalOvertimeHours} Jam Lembur
                             </div>
                           </td>
                           <td className="py-3 px-3 text-xs text-slate-400" colSpan={2}>
@@ -8639,7 +8700,7 @@ export default function App() {
         >
           <form
             onSubmit={handleSaveMandatoryOvertimeNote}
-            className={`w-full max-w-md max-h-[80vh] overflow-y-auto rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
+            className={`w-[calc(100vw-2rem)] sm:w-full max-w-md max-h-[88dvh] overflow-y-auto overflow-x-hidden rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
           >
             <div className="flex items-center gap-2.5 text-[#00B4D8]">
               <AlertTriangle className="w-5 h-5 shrink-0" />
@@ -8663,21 +8724,21 @@ export default function App() {
               {liveOvertimePreview.isOvertime
                 ? ` Karena waktu Clock-Out >= ${activeOvertimeStartLabel} (${
                     isTodayWeekendWib ? 'Weekend' : 'Weekday'
-                  }), kompensasi lembur dihitung sebesar IDR 7.000/jam mulai pukul ${activeOvertimeStartLabel}.`
+                  }), durasi lembur dihitung mulai pukul ${activeOvertimeStartLabel} WIB.`
                 : ` Karena waktu Clock-Out sebelum ${activeOvertimeStartLabel} (${
                     isTodayWeekendWib ? 'Weekend' : 'Weekday'
-                  }), status jam pulang adalah Reguler/Normal (Lembur IDR 0).`}
+                  }), status jam pulang adalah Reguler/Normal (Lembur 0 Jam).`}
             </p>
 
             <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs font-mono tabular-nums">
               <span>
                 Status:{' '}
                 {liveOvertimePreview.isOvertime
-                  ? `Lembur (${liveOvertimePreview.overtimeHours} Jam)`
+                  ? 'Lembur Aktif'
                   : 'Jam Kerja Normal'}
               </span>
               <span className="text-emerald-400 font-bold">
-                Lembur: {formatIDR(liveOvertimePreview.overtimePay)}
+                Lembur: {liveOvertimePreview.overtimeHours} Jam
               </span>
             </div>
 
@@ -8701,14 +8762,15 @@ export default function App() {
               )}
             </div>
 
-            <div>
+            <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/80 space-y-3 pb-safe">
               <label
                 htmlFor="clock-out-photo-input"
-                className="block text-xs font-medium mb-1.5"
+                className="block text-xs font-semibold text-center text-[#00B4D8]"
               >
                 Foto Selfie Timestamp Clock-Out (Opsional — Tampil di PDF &amp; Excel)
               </label>
               <input
+                ref={clockOutFileInputRef}
                 id="clock-out-photo-input"
                 type="file"
                 accept="image/*"
@@ -8722,14 +8784,32 @@ export default function App() {
                     setClockOutPhotoPreviewUrl('');
                   }
                 }}
-                className="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0277BD]/30 file:text-[#00B4D8] hover:file:bg-[#0277BD]/50"
+                className="hidden"
               />
+              <div className="flex flex-col items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  aria-label="Ambil Foto Selfie Clock-Out"
+                  data-testid="clock-out-shutter-btn"
+                  onClick={() => clockOutFileInputRef.current?.click()}
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-b from-[#00B4D8] to-[#0277BD] text-white ring-4 ring-white/95 border-4 border-slate-950 shadow-[0_0_24px_rgba(0,180,216,0.6)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                >
+                  <Camera className="w-7 h-7 sm:w-9 sm:h-9 stroke-[2.2]" />
+                </button>
+                <span className="text-[11px] font-semibold text-slate-300">
+                  {clockOutPhotoPreviewUrl
+                    ? 'Ketuk untuk Ambil Ulang Foto Clock-Out'
+                    : 'Ketuk Tombol Kamera untuk Ambil Foto'}
+                </span>
+              </div>
               {clockOutPhotoPreviewUrl && (
-                <img
-                  src={clockOutPhotoPreviewUrl}
-                  alt="Preview Foto Clock-Out"
-                  className="mt-2 h-24 w-auto rounded-lg border border-slate-700 object-cover"
-                />
+                <div className="flex justify-center pt-1">
+                  <img
+                    src={clockOutPhotoPreviewUrl}
+                    alt="Preview Foto Clock-Out"
+                    className="max-h-36 w-auto rounded-xl border border-slate-700 object-contain"
+                  />
+                </div>
               )}
             </div>
 
@@ -8766,7 +8846,7 @@ export default function App() {
         >
           <form
             onSubmit={handleSaveApprovedBudget}
-            className={`w-full max-w-lg max-h-[80vh] overflow-y-auto rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
+            className={`w-[calc(100vw-2rem)] sm:w-full max-w-lg max-h-[88dvh] overflow-y-auto overflow-x-hidden rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
           >
             <div className="flex items-center gap-2.5 text-[#00B4D8]">
               <ShieldCheck className="w-5 h-5 shrink-0" />

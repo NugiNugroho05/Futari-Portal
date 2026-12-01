@@ -437,9 +437,7 @@ async function renderMultiPageAttendancePdf(
       ctx.fillStyle = '#047857';
       ctx.font = 'bold 13.5px monospace';
       ctx.fillText(
-        `Lembur: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-          exportTotals.totalOvertimePay
-        )})`,
+        `Lembur: ${exportTotals.totalOvertimeHours} Jam`,
         marginX + 14,
         y + 73
       );
@@ -596,7 +594,7 @@ async function renderMultiPageAttendancePdf(
         ctx.fillStyle = log.overtimeHours > 0 ? '#047857' : '#64748b';
         ctx.font = 'bold 12px monospace';
         ctx.fillText(
-          `Lembur: ${log.overtimeHours}j (${formatIDR(log.overtimePay)})`,
+          `Lembur: ${log.overtimeHours} Jam`,
           cellX + 8,
           y + 50
         );
@@ -682,10 +680,8 @@ async function renderMultiPageAttendancePdf(
       ctx.fillStyle = '#0277BD';
       ctx.font = 'bold 12px sans-serif';
       ctx.fillText(
-        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-          exportTotals.totalOvertimePay
-        )})`,
-        marginX + 495,
+        `Reguler: ${exportTotals.totalRegularWorkingHours} Jam | Lembur: ${exportTotals.totalOvertimeHours} Jam`,
+        marginX + 530,
         y + 28
       );
       y += 78;
@@ -947,9 +943,7 @@ export async function exportMonthlyAttendanceReportPDF(
           `Nama Karyawan   : ${employee.name} (${employee.role} - ${employee.divisionLabel})`,
           `Atasan Langsung : ${employee.supervisor || '-'}`,
           `Periode Siklus  : ${cycleLabel}`,
-          `Total Jam Kerja : ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-            exportTotals.totalOvertimePay
-          )})`,
+          `Total Jam Kerja : ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam`,
           `Total Terlambat : ${exportTotals.totalLateMinutes} Menit`,
           `--------------------------------------------------------------------------------`,
           ...logs.map((rawLog, idx) => {
@@ -1016,9 +1010,7 @@ export async function exportMonthlyAttendanceReportPDF(
     title: `Formulir Absensi PDF (${LEGAL_COMPANY_ENTITY_NAME}) — ${employee.name}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `PDF (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-      exportTotals.totalOvertimePay
-    )}).`,
+    summaryMessage: `PDF (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Lembur: ${exportTotals.totalOvertimeHours} Jam.`,
   };
 }
 
@@ -1271,9 +1263,7 @@ export async function exportMonthlyAttendanceReportExcel(
   });
 
   ws.mergeCells('A7:C7');
-  ws.getCell('A7').value = `Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam  |  Lembur: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-    exportTotals.totalOvertimePay
-  )})`;
+  ws.getCell('A7').value = `Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam  |  Lembur: ${exportTotals.totalOvertimeHours} Jam`;
   ws.mergeCells('D7:F7');
   ws.getCell('D7').value = `Izin Telat (${lateExcuseCount}x) · Urgent (${urgentDays} hr) · Tukar Off (${swapOffDays} hr) · Sakit (${sickDays} hr) · Telat Tanpa Izin: ${exportTotals.totalLateMinutes} mnt`;
   ws.mergeCells('G7:I7');
@@ -1335,9 +1325,7 @@ export async function exportMonthlyAttendanceReportExcel(
       typeof log.regularHours === 'number'
         ? log.regularHours
         : calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date);
-    const hoursText = `Kerja: ${regHours} Jam\nLembur: ${log.overtimeHours} Jam (${formatIDR(
-      log.overtimePay
-    )})`;
+    const hoursText = `Kerja: ${regHours} Jam\nLembur: ${log.overtimeHours} Jam`;
 
     const hasAnyPhoto = Boolean(
       log.photoDataUrl || log.checkOutPhotoUrl || log.leaveAttachmentUrl
@@ -1439,10 +1427,8 @@ export async function exportMonthlyAttendanceReportExcel(
     `${logs.length} Baris`,
     `Telat: ${exportTotals.totalLateMinutes} mnt`,
     '',
-    `Reguler: ${exportTotals.totalRegularWorkingHours}j | Lembur: ${exportTotals.totalOvertimeHours}j (${formatIDR(
-      exportTotals.totalOvertimePay
-    )})`,
-    `Tarif ${OVERTIME_RULE_LABEL}: IDR 7.000 / jam · Approval Izin: Approval Pak Rio / Ibu Hilda`,
+    `Reguler: ${exportTotals.totalRegularWorkingHours} Jam | Lembur: ${exportTotals.totalOvertimeHours} Jam`,
+    `Weekday >=20:00 · Weekend >=17:00 · Approval Izin: Pak Rio / Ibu Hilda`,
     '',
     '',
     '',
@@ -1520,9 +1506,7 @@ export async function exportMonthlyAttendanceReportExcel(
     title: `Formulir Absensi Excel (.xlsx) — ${employee.name}`,
     cloudUrl,
     localFileName,
-    summaryMessage: `Excel (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | ${OVERTIME_RULE_LABEL}: ${exportTotals.totalOvertimeHours} Jam (${formatIDR(
-      exportTotals.totalOvertimePay
-    )}) beserta thumbnail foto tertanam.`,
+    summaryMessage: `Excel (${localFileName}) berhasil diunduh — Total Jam Kerja: ${exportTotals.totalRegularWorkingHours} Jam | Lembur: ${exportTotals.totalOvertimeHours} Jam beserta thumbnail foto tertanam.`,
   };
 }
 

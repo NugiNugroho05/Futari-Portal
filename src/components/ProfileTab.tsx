@@ -41,6 +41,9 @@ import {
   SelfServiceProfileUpdateInput,
   getDirectReportsForSupervisor,
   getStaffAvatar3DConfig,
+  isHildaExclusiveAccount,
+  sanitizeAvatarOutfitForUser,
+  getAvailableOutfitOptionsForUser,
   encodePersonnelAvatarUrlWithMetadata,
   canViewAllAttendance,
   formatBranchDisplay,
@@ -88,7 +91,9 @@ const HAIR_COLOR_PRESETS = [
 const OUTFIT_TYPE_LABELS: Record<AvatarOutfitType, string> = {
   short_sleeve: 'Kaos Lengan Pendek',
   formal_shirt: 'Kemeja Formal (Kerah & Kancing)',
+  striped_shirt: 'Kemeja Bergaris (Striped Shirt)',
   long_sleeve: 'Lengan Panjang',
+  polkadot_purple: 'Baju Polkadot Lengan Panjang (Polkadot Ungu · Eksklusif)',
 };
 
 const MALE_HAIR_OPTIONS: Array<{ value: AvatarHairStyle; label: string }> = [
@@ -271,6 +276,11 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
     [currentUser]
   );
 
+  const availableOutfitOptions = useMemo(
+    () => getAvailableOutfitOptionsForUser(currentUser),
+    [currentUser]
+  );
+
   const hasGlobalAttendanceView = useMemo(
     () => canViewAllAttendance(currentUser),
     [currentUser]
@@ -301,6 +311,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const [shirtColor, setShirtColor] = useState<string>(current3D.shirtColor);
   const [outfitType, setOutfitType] = useState<AvatarOutfitType>(
     current3D.outfitType || 'formal_shirt'
+  );
+  const safeOutfitType = useMemo(
+    () => sanitizeAvatarOutfitForUser(outfitType, currentUser),
+    [outfitType, currentUser]
   );
   const [hairStyle, setHairStyle] = useState<AvatarHairStyle>(
     current3D.hairStyle
@@ -369,8 +383,9 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         avatarColor: editAvatarColor || currentUser.avatarColor,
         avatar3DConfig: {
           gender,
-          shirtColor,
-          outfitType,
+          shirtColor:
+            safeOutfitType === 'polkadot_purple' ? '#7C3AED' : shirtColor,
+          outfitType: safeOutfitType,
           hairStyle,
           hairColor,
           useHijab: gender === 'male' ? false : useHijab,
@@ -711,6 +726,13 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       return;
     }
 
+    if (outfitType === 'polkadot_purple' && !isHildaExclusiveAccount(currentUser)) {
+      setSaveProfileError(
+        'Baju Polkadot Lengan Panjang Ungu bersifat eksklusif khusus akun Ibu Hilda.'
+      );
+      return;
+    }
+
     // Resolve chosen supervisor email
     const chosenSupEmail = editSupervisor.trim();
     const isTopExecutiveSup =
@@ -755,8 +777,9 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         photoUrl: editPhotoUrl.trim() || undefined,
         avatar3DConfig: {
           gender,
-          shirtColor,
-          outfitType,
+          shirtColor:
+            safeOutfitType === 'polkadot_purple' ? '#7C3AED' : shirtColor,
+          outfitType: safeOutfitType,
           hairStyle,
           hairColor,
           useHijab: gender === 'male' ? false : useHijab,
@@ -1425,20 +1448,30 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
                       data-testid="avatar-3d-outfit-type-select"
                       value={outfitType}
                       onChange={(e) => {
+                        const nextOutfit = e.target.value as AvatarOutfitType;
+                        if (
+                          nextOutfit === 'polkadot_purple' &&
+                          !isHildaExclusiveAccount(currentUser)
+                        ) {
+                          return;
+                        }
                         markDirty();
-                        setOutfitType(e.target.value as AvatarOutfitType);
+                        setOutfitType(nextOutfit);
+                        if (nextOutfit === 'polkadot_purple') {
+                          setShirtColor('#7C3AED');
+                        }
                       }}
-                      className={`w-full px-2.5 md:px-3 py-2 md:py-2.5 rounded-xl text-[11px] md:text-xs font-semibold border ${
+                      className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 md:px-3 py-2 md:py-2.5 rounded-xl text-[11px] md:text-xs font-semibold border ${
                         isDark
                           ? 'bg-slate-950 border-slate-700 text-white'
                           : 'bg-slate-50 border-slate-300 text-slate-900'
                       }`}
                     >
-                      <option value="short_sleeve">Kaos Lengan Pendek</option>
-                      <option value="formal_shirt">
-                        Kemeja Formal (Kerah &amp; Kancing)
-                      </option>
-                      <option value="long_sleeve">Lengan Panjang</option>
+                      {availableOutfitOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>

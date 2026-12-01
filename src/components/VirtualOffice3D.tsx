@@ -5,6 +5,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
   StaffMemberRecord,
   Avatar3DConfig,
+  AvatarOutfitType,
   VIRTUAL_OFFICE_ROOMS,
   VIRTUAL_OFFICE_BUILDINGS,
   VirtualOfficeBranchView,
@@ -1585,9 +1586,85 @@ function sampleWaypointPolyline(
  * outfit details (collar, buttons, placket, pocket, ribbed cuffs/trim) cleanly
  * onto the front face of the rounded torso mesh — eliminating separate floating cloth meshes.
  */
+function paintOutfitBasePattern(
+  ctx: CanvasRenderingContext2D,
+  w: number,
+  h: number,
+  baseCss: string,
+  outfitType: AvatarOutfitType
+) {
+  if (outfitType === 'polkadot_purple') {
+    const purpleGrad = ctx.createLinearGradient(0, 0, 0, h);
+    purpleGrad.addColorStop(0, '#7C3AED');
+    purpleGrad.addColorStop(0.5, '#9333EA');
+    purpleGrad.addColorStop(1, '#6D28D9');
+    ctx.fillStyle = purpleGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    const stepX = Math.max(26, Math.round(w / 8));
+    const stepY = Math.max(26, Math.round(h / 8));
+    const dotRadius = Math.max(5.5, Math.round(Math.min(w, h) * 0.025));
+
+    let rowIdx = 0;
+    for (let dy = Math.round(stepY * 0.45); dy < h + stepY; dy += stepY) {
+      const offsetX = rowIdx % 2 === 1 ? Math.round(stepX * 0.5) : 0;
+      for (let dx = offsetX + Math.round(stepX * 0.25); dx < w + stepX; dx += stepX) {
+        ctx.fillStyle = 'rgba(76, 29, 149, 0.32)';
+        ctx.beginPath();
+        ctx.arc(dx, dy + 1.5, dotRadius + 0.8, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#F5F3FF';
+        ctx.beginPath();
+        ctx.arc(dx, dy, dotRadius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      rowIdx++;
+    }
+    return;
+  }
+
+  ctx.fillStyle = baseCss;
+  ctx.fillRect(0, 0, w, h);
+
+  if (outfitType === 'striped_shirt') {
+    const stripePitch = Math.max(20, Math.round(w / 14));
+    const mainStripeW = Math.max(6, Math.round(stripePitch * 0.34));
+    for (let sx = Math.round(stripePitch * 0.25); sx < w; sx += stripePitch) {
+      ctx.fillStyle = 'rgba(248, 250, 252, 0.88)';
+      ctx.fillRect(sx, 0, mainStripeW, h);
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+      ctx.fillRect(sx + mainStripeW, 0, 2, h);
+    }
+  }
+}
+
+function createOutfitBodyWrapTexture(
+  shirtHex: string,
+  outfitType: AvatarOutfitType
+): THREE.CanvasTexture | null {
+  if (outfitType !== 'polkadot_purple' && outfitType !== 'striped_shirt') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const effectiveHex =
+      outfitType === 'polkadot_purple' ? '#7C3AED' : shirtHex || '#00B4D8';
+    const baseColor = new THREE.Color(effectiveHex);
+    paintOutfitBasePattern(ctx, 256, 256, `#${baseColor.getHexString()}`, outfitType);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function createOutfitTorsoCanvasTexture(
   shirtHex: string,
-  outfitType: 'short_sleeve' | 'formal_shirt' | 'long_sleeve'
+  outfitType: AvatarOutfitType
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -1595,7 +1672,9 @@ function createOutfitTorsoCanvasTexture(
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    const baseColor = new THREE.Color(shirtHex || '#00B4D8');
+    const effectiveHex =
+      outfitType === 'polkadot_purple' ? '#7C3AED' : shirtHex || '#00B4D8';
+    const baseColor = new THREE.Color(effectiveHex);
     const baseCss = `#${baseColor.getHexString()}`;
     const darkColor = baseColor.clone().multiplyScalar(0.76);
     const darkCss = `#${darkColor.getHexString()}`;
@@ -1604,9 +1683,8 @@ function createOutfitTorsoCanvasTexture(
     const lightColor = baseColor.clone().lerp(new THREE.Color('#ffffff'), 0.18);
     const lightCss = `#${lightColor.getHexString()}`;
 
-    // 1. Base Shirt Fabric with Subtle Soft Cylindrical Shading
-    ctx.fillStyle = baseCss;
-    ctx.fillRect(0, 0, 512, 512);
+    // 1. Base Shirt Fabric (Solid, Striped, or Purple Polkadot) + Cylindrical Shading
+    paintOutfitBasePattern(ctx, 512, 512, baseCss, outfitType);
 
     const sideShade = ctx.createLinearGradient(0, 0, 512, 0);
     sideShade.addColorStop(0, 'rgba(0,0,0,0.18)');
@@ -1666,8 +1744,8 @@ function createOutfitTorsoCanvasTexture(
       ctx.lineTo(488, 496);
       ctx.stroke();
       ctx.setLineDash([]);
-    } else if (outfitType === 'formal_shirt') {
-      // KEMEJA FORMAL: Symmetrical Folded V-Collar, Vertical Button Placket, 4 Buttons & Left Chest Pocket
+    } else if (outfitType === 'formal_shirt' || outfitType === 'striped_shirt') {
+      // KEMEJA FORMAL / BERGARIS: Symmetrical Folded V-Collar, Vertical Button Placket, 4 Buttons & Left Chest Pocket
       // Vertical Center Placket Strip
       ctx.fillStyle = 'rgba(0, 0, 0, 0.10)';
       ctx.fillRect(230, 82, 52, 430);
@@ -1809,6 +1887,55 @@ function createOutfitTorsoCanvasTexture(
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.restore();
+    } else if (outfitType === 'polkadot_purple') {
+      // BAJU POLKADOT LENGAN PANJANG UNGU (EKSKLUSIF IBU HILDA):
+      ctx.fillStyle = '#5B21B6';
+      ctx.fillRect(236, 76, 40, 436);
+      ctx.strokeStyle = '#EDE9FE';
+      ctx.lineWidth = 2.5;
+      ctx.strokeRect(237, 76, 38, 436);
+
+      ctx.fillStyle = '#F7C894';
+      ctx.beginPath();
+      ctx.ellipse(256, 8, 86, 50, 0, 0, Math.PI);
+      ctx.fill();
+
+      ctx.strokeStyle = '#5B21B6';
+      ctx.lineWidth = 22;
+      ctx.beginPath();
+      ctx.ellipse(256, 8, 98, 60, 0, 0.04 * Math.PI, 0.96 * Math.PI);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#F5F3FF';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.ellipse(256, 8, 108, 69, 0, 0.05 * Math.PI, 0.95 * Math.PI);
+      ctx.stroke();
+
+      [148, 240, 332, 424].forEach((by) => {
+        ctx.fillStyle = 'rgba(46, 16, 101, 0.35)';
+        ctx.beginPath();
+        ctx.arc(256, by + 2, 11, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#FAF5FF';
+        ctx.beginPath();
+        ctx.arc(256, by, 10, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = '#C4B5FD';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      });
+
+      ctx.fillStyle = '#5B21B6';
+      ctx.fillRect(0, 480, 512, 32);
+      ctx.strokeStyle = '#EDE9FE';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(0, 480);
+      ctx.lineTo(512, 480);
+      ctx.stroke();
     } else {
       // LENGAN PANJANG (Crewneck Sweater / Long Sleeve Top): Ribbed Collar, V-Gusset Stitch & Ribbed Waist Hem
       ctx.fillStyle = '#F7C894';
@@ -1871,7 +1998,7 @@ function createOutfitTorsoCanvasTexture(
  */
 function createOutfitSleeveCanvasTexture(
   shirtHex: string,
-  outfitType: 'short_sleeve' | 'formal_shirt' | 'long_sleeve'
+  outfitType: AvatarOutfitType
 ): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 256;
@@ -1879,7 +2006,9 @@ function createOutfitSleeveCanvasTexture(
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    const baseColor = new THREE.Color(shirtHex || '#00B4D8');
+    const effectiveHex =
+      outfitType === 'polkadot_purple' ? '#7C3AED' : shirtHex || '#00B4D8';
+    const baseColor = new THREE.Color(effectiveHex);
     const baseCss = `#${baseColor.getHexString()}`;
     const darkColor = baseColor.clone().multiplyScalar(0.76);
     const darkCss = `#${darkColor.getHexString()}`;
@@ -1906,10 +2035,9 @@ function createOutfitSleeveCanvasTexture(
       // Lower forearm in skin tone
       ctx.fillStyle = '#F7C894';
       ctx.fillRect(0, 128, 256, 128);
-    } else if (outfitType === 'formal_shirt') {
-      // Full shirt sleeve down to wrist with crisp white formal cuff & button
-      ctx.fillStyle = baseCss;
-      ctx.fillRect(0, 0, 256, 214);
+    } else if (outfitType === 'formal_shirt' || outfitType === 'striped_shirt') {
+      // Full shirt sleeve down to wrist (solid or striped) with crisp white formal cuff & button
+      paintOutfitBasePattern(ctx, 256, 214, baseCss, outfitType);
 
       // Crisp white formal shirt cuff at wrist
       ctx.fillStyle = '#F8FAFC';
@@ -1926,6 +2054,24 @@ function createOutfitSleeveCanvasTexture(
       ctx.fillStyle = '#94A3B8';
       ctx.beginPath();
       ctx.arc(128, 234, 6, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (outfitType === 'polkadot_purple') {
+      // Full long-sleeve purple polkadot blouse sleeve with royal purple & lavender piped wrist cuff
+      paintOutfitBasePattern(ctx, 256, 214, baseCss, 'polkadot_purple');
+
+      ctx.fillStyle = '#5B21B6';
+      ctx.fillRect(0, 214, 256, 42);
+
+      ctx.strokeStyle = '#EDE9FE';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 214);
+      ctx.lineTo(256, 214);
+      ctx.stroke();
+
+      ctx.fillStyle = '#FAF5FF';
+      ctx.beginPath();
+      ctx.arc(128, 234, 5.5, 0, Math.PI * 2);
       ctx.fill();
     } else {
       // Lengan Panjang: Full sweater sleeve with ribbed elastic wrist cuff
@@ -2049,13 +2195,16 @@ export function buildRobloxStylizedCharacter(
   const characterGroup = new THREE.Group();
   const clickableMeshes: THREE.Object3D[] = [];
 
-  const shirtHex = cfg3D.shirtColor || '#00B4D8';
-  const shirtColorThree = new THREE.Color(shirtHex);
+  const outfitType = cfg3D.outfitType || 'formal_shirt';
+  const effectiveShirtHex =
+    outfitType === 'polkadot_purple'
+      ? '#7C3AED'
+      : cfg3D.shirtColor || '#00B4D8';
+  const shirtColorThree = new THREE.Color(effectiveShirtHex);
   const hairColorThree = new THREE.Color(cfg3D.hairColor || '#1e293b');
   const hijabColorThree = new THREE.Color(
-    cfg3D.hijabColor || cfg3D.shirtColor || '#0277BD'
+    cfg3D.hijabColor || effectiveShirtHex || '#0277BD'
   );
-  const outfitType = cfg3D.outfitType || 'formal_shirt';
   const gender = cfg3D.gender || (cfg3D.useHijab ? 'female' : 'male');
   const effectiveUseHijab = gender === 'female' && Boolean(cfg3D.useHijab);
 
@@ -2066,9 +2215,13 @@ export function buildRobloxStylizedCharacter(
     clickableMeshes.push(mesh);
   };
 
-  // Shared materials for this character instance (smooth soft shading)
+  // Shared materials for this character instance (360-degree pattern wrap for polkadot/striped!)
+  const bodyWrapTexture = createOutfitBodyWrapTexture(
+    effectiveShirtHex,
+    outfitType
+  );
   const bodyMat = new THREE.MeshStandardMaterial({
-    color: shirtColorThree,
+    ...(bodyWrapTexture ? { map: bodyWrapTexture } : { color: shirtColorThree }),
     emissive: ZERO_EMISSIVE_THREE,
     emissiveIntensity: 0,
     roughness: 0.36,
@@ -2076,7 +2229,10 @@ export function buildRobloxStylizedCharacter(
   });
 
   // High-Res 512x512 2D CanvasTexture for the front torso (+Z face group 4)
-  const torsoFrontTexture = createOutfitTorsoCanvasTexture(shirtHex, outfitType);
+  const torsoFrontTexture = createOutfitTorsoCanvasTexture(
+    effectiveShirtHex,
+    outfitType
+  );
   const torsoFrontMat = new THREE.MeshStandardMaterial({
     map: torsoFrontTexture,
     emissive: ZERO_EMISSIVE_THREE,
@@ -2086,7 +2242,10 @@ export function buildRobloxStylizedCharacter(
   });
 
   // High-Res 256x256 2D CanvasTexture for unified smooth sleeves
-  const sleeveTexture = createOutfitSleeveCanvasTexture(shirtHex, outfitType);
+  const sleeveTexture = createOutfitSleeveCanvasTexture(
+    effectiveShirtHex,
+    outfitType
+  );
   const sleeveMat = new THREE.MeshStandardMaterial({
     map: sleeveTexture,
     emissive: ZERO_EMISSIVE_THREE,

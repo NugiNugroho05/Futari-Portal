@@ -87,7 +87,12 @@ export type AvatarHairStyle =
   | 'parted'
   | 'bun';
 
-export type AvatarOutfitType = 'short_sleeve' | 'formal_shirt' | 'long_sleeve';
+export type AvatarOutfitType =
+  | 'short_sleeve'
+  | 'formal_shirt'
+  | 'long_sleeve'
+  | 'striped_shirt'
+  | 'polkadot_purple';
 
 export interface Avatar3DConfig {
   gender?: AvatarGender;
@@ -3148,6 +3153,98 @@ function inferDefaultGender(person: Pick<StaffMemberRecord, 'staffId' | 'name'>)
  * Resolves the complete 3D Avatar Configuration for a staff member, merging any saved
  * customization with deterministic defaults based on their profile.
  */
+const HILDA_EXCLUSIVE_OUTFIT_EMAILS = new Set([
+  'hilda.futari@gmail.com',
+  'hildasari@futari.id',
+  'hildasari.futari@gmail.com',
+  'hilda@futari.id',
+]);
+
+export const VALID_AVATAR_OUTFIT_TYPES: ReadonlySet<AvatarOutfitType> = new Set([
+  'short_sleeve',
+  'formal_shirt',
+  'long_sleeve',
+  'striped_shirt',
+  'polkadot_purple',
+]);
+
+/**
+ * Strict Exclusive Outfit Check (`isHildaExclusiveAccount`):
+ * Returns `true` ONLY for Ibu Hilda's account (matched by official email, staffId, or full name).
+ * Used to lock `'polkadot_purple'` (Baju Polkadot Lengan Panjang Ungu) exclusively to Ibu Hilda.
+ */
+export function isHildaExclusiveAccount(
+  user:
+    | Pick<StaffMemberRecord, 'name' | 'email'>
+    | { name?: string | null; email?: string | null; staffId?: string | null }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  const name = (user.name || '').trim().toLowerCase();
+  const staffId = ('staffId' in user && user.staffId ? user.staffId : '')
+    .trim()
+    .toLowerCase();
+
+  if (email && HILDA_EXCLUSIVE_OUTFIT_EMAILS.has(email)) return true;
+  if (staffId === 'exec_hildasari') return true;
+  if (
+    name === 'hilda' ||
+    name === 'ibu hilda' ||
+    name.includes('hildasari')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Sanitizes an outfit selection against strict account-level RBAC:
+ * - `'striped_shirt'` (Kemeja Bergaris) is open to ALL employees.
+ * - `'polkadot_purple'` (Baju Polkadot Lengan Panjang Ungu) is STRICTLY restricted to Ibu Hilda;
+ *   any non-Hilda user attempting to read or save `'polkadot_purple'` falls back to `'formal_shirt'`.
+ */
+export function sanitizeAvatarOutfitForUser(
+  rawOutfit: string | null | undefined,
+  user:
+    | Pick<StaffMemberRecord, 'name' | 'email'>
+    | { name?: string | null; email?: string | null; staffId?: string | null }
+    | null
+    | undefined
+): AvatarOutfitType {
+  const candidate = (rawOutfit || 'formal_shirt') as AvatarOutfitType;
+  if (!VALID_AVATAR_OUTFIT_TYPES.has(candidate)) {
+    return 'formal_shirt';
+  }
+  if (candidate === 'polkadot_purple' && !isHildaExclusiveAccount(user)) {
+    return 'formal_shirt';
+  }
+  return candidate;
+}
+
+export function getAvailableOutfitOptionsForUser(
+  user:
+    | Pick<StaffMemberRecord, 'name' | 'email'>
+    | { name?: string | null; email?: string | null; staffId?: string | null }
+    | null
+    | undefined
+): Array<{ value: AvatarOutfitType; label: string }> {
+  const baseOptions: Array<{ value: AvatarOutfitType; label: string }> = [
+    { value: 'short_sleeve', label: 'Kaos Lengan Pendek' },
+    { value: 'formal_shirt', label: 'Kemeja Formal (Kerah & Kancing)' },
+    { value: 'striped_shirt', label: 'Kemeja Bergaris (Striped Shirt)' },
+    { value: 'long_sleeve', label: 'Lengan Panjang' },
+  ];
+  if (isHildaExclusiveAccount(user)) {
+    baseOptions.push({
+      value: 'polkadot_purple',
+      label: 'Baju Polkadot Lengan Panjang (Polkadot Ungu · Eksklusif)',
+    });
+  }
+  return baseOptions;
+}
+
 export function getStaffAvatar3DConfig(person: StaffMemberRecord): Avatar3DConfig {
   const defaultHijab = HIJAB_DEFAULT_STAFF_IDS.has(person.staffId);
   const inferredGender = inferDefaultGender(person);
@@ -3180,14 +3277,26 @@ export function getStaffAvatar3DConfig(person: StaffMemberRecord): Avatar3DConfi
       ? person.avatar3DConfig.useHijab
       : defaults.useHijab;
 
+  const resolvedOutfit = sanitizeAvatarOutfitForUser(
+    person.avatar3DConfig.outfitType || defaults.outfitType,
+    person
+  );
+  const resolvedShirtColor =
+    resolvedOutfit === 'polkadot_purple'
+      ? person.avatar3DConfig.shirtColor === '#9333EA' ||
+        person.avatar3DConfig.shirtColor === '#7C3AED'
+        ? person.avatar3DConfig.shirtColor
+        : '#7C3AED'
+      : person.avatar3DConfig.shirtColor || defaults.shirtColor;
+
   return {
     gender: resolvedGender,
-    shirtColor: person.avatar3DConfig.shirtColor || defaults.shirtColor,
+    shirtColor: resolvedShirtColor,
     hairStyle: person.avatar3DConfig.hairStyle || defaults.hairStyle,
     hairColor: person.avatar3DConfig.hairColor || defaults.hairColor,
     useHijab: resolvedUseHijab,
     hijabColor: person.avatar3DConfig.hijabColor || defaults.hijabColor,
-    outfitType: person.avatar3DConfig.outfitType || defaults.outfitType,
+    outfitType: resolvedOutfit,
   };
 }
 
@@ -3385,9 +3494,25 @@ export function updateOwnProfileSelfService(
         : staff.avatar_url;
 
     const current3D = getStaffAvatar3DConfig(staff);
-    const next3D: Avatar3DConfig = {
+    const rawMerged3D: Avatar3DConfig = {
       ...current3D,
       ...(updates.avatar3DConfig || {}),
+    };
+    const sanitizedOutfit = sanitizeAvatarOutfitForUser(rawMerged3D.outfitType, {
+      name: nextName,
+      email: staff.email,
+      staffId: staff.staffId,
+    });
+    const next3D: Avatar3DConfig = {
+      ...rawMerged3D,
+      outfitType: sanitizedOutfit,
+      shirtColor:
+        sanitizedOutfit === 'polkadot_purple'
+          ? rawMerged3D.shirtColor === '#9333EA' ||
+            rawMerged3D.shirtColor === '#7C3AED'
+            ? rawMerged3D.shirtColor
+            : '#7C3AED'
+          : rawMerged3D.shirtColor,
     };
 
     return {
@@ -3541,9 +3666,25 @@ export function superadminUpdateAnyProfile(
         : staff.allowedAttendanceViewerIds;
 
     const current3D = getStaffAvatar3DConfig(staff);
-    const next3D: Avatar3DConfig = {
+    const rawMerged3D: Avatar3DConfig = {
       ...current3D,
       ...(updates.avatar3DConfig || {}),
+    };
+    const sanitizedOutfit = sanitizeAvatarOutfitForUser(rawMerged3D.outfitType, {
+      name: nextName,
+      email: nextEmail,
+      staffId: staff.staffId,
+    });
+    const next3D: Avatar3DConfig = {
+      ...rawMerged3D,
+      outfitType: sanitizedOutfit,
+      shirtColor:
+        sanitizedOutfit === 'polkadot_purple'
+          ? rawMerged3D.shirtColor === '#9333EA' ||
+            rawMerged3D.shirtColor === '#7C3AED'
+            ? rawMerged3D.shirtColor
+            : '#7C3AED'
+          : rawMerged3D.shirtColor,
     };
 
     return {
@@ -4183,7 +4324,10 @@ export function mapSupabasePersonnelToStaffRecord(
           hairColor: meta.avatar3DConfig.hairColor || '#1e293b',
           useHijab: Boolean(meta.avatar3DConfig.useHijab),
           hijabColor: meta.avatar3DConfig.hijabColor || '#0277BD',
-          outfitType: meta.avatar3DConfig.outfitType || 'formal_shirt',
+          outfitType: sanitizeAvatarOutfitForUser(
+            meta.avatar3DConfig.outfitType,
+            { name: cleanName, email: cleanEmail, staffId: idStr }
+          ),
         }
       : undefined,
     allowedAttendanceViewerIds: meta.allowedAttendanceViewerIds,
@@ -5149,7 +5293,7 @@ export const SEED_COMPANY_SOPS_FIXTURE: CompanySopItem[] = [
     id: 'sop_attendance_overtime',
     title: 'SOP Jam Kerja Operasional, Toleransi 10:05 & Lembur 20:00 WIB',
     content:
-      'Jam masuk standar Futari (Jakarta HQ & Bandung Hub) adalah pukul 10:00 WIB dengan batas toleransi keterlambatan hingga pukul 10:05 WIB. Setiap Clock-Out wajib menyertakan Deskripsi Pekerjaan Hari Ini. Perhitungan kompensasi lembur (IDR 7.000/jam) hanya berlaku apabila personel bekerja melewati pukul 20:00 WIB.',
+      'Jam masuk standar Futari (Jakarta HQ & Regional Hub Jawa) untuk WFO Weekday adalah pukul 10:00 WIB dengan batas toleransi keterlambatan hingga pukul 10:05 WIB. Setiap Clock-Out wajib menyertakan Deskripsi Pekerjaan Hari Ini. Jam lembur dihitung mulai pukul 20:00 WIB pada Weekday dan 17:00 WIB pada Weekend.',
     date: '2026-10-01',
     category: 'HR & Attendance',
     authorName: 'Hildasari Umami',

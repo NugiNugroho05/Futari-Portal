@@ -1145,8 +1145,8 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
               </>
             )}
 
-            <div className="grid grid-cols-2 gap-2.5">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
+              <div className="min-w-0 overflow-hidden">
                 <label
                   htmlFor="leave-start-date"
                   className="block text-xs font-medium mb-1"
@@ -1158,14 +1158,14 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                   type="date"
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
-                  className={`w-full px-2.5 py-2 rounded-lg text-xs font-mono border ${
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-2 rounded-lg text-xs font-mono border ${
                     isDark
                       ? 'bg-slate-950 border-slate-700 text-white'
                       : 'bg-white border-slate-300 text-slate-900'
                   }`}
                 />
               </div>
-              <div>
+              <div className="min-w-0 overflow-hidden">
                 <label
                   htmlFor="leave-end-date"
                   className="block text-xs font-medium mb-1"
@@ -1177,7 +1177,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                   type="date"
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
-                  className={`w-full px-2.5 py-2 rounded-lg text-xs font-mono border ${
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-2 rounded-lg text-xs font-mono border ${
                     isDark
                       ? 'bg-slate-950 border-slate-700 text-white'
                       : 'bg-white border-slate-300 text-slate-900'
@@ -1477,7 +1477,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
         >
           <form
             onSubmit={handleSaveEditedCarBooking}
-            className={`w-full max-w-lg max-h-[85vh] overflow-y-auto rounded-2xl p-5 sm:p-6 space-y-4 ${surfaceCard}`}
+            className={`w-[calc(100vw-2rem)] sm:w-full max-w-lg max-h-[88dvh] overflow-y-auto overflow-x-hidden rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
           >
             <div className="flex items-center justify-between border-b border-slate-700/50 pb-3">
               <div className="flex items-center gap-2 text-[#00B4D8]">
@@ -1553,8 +1553,8 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0">
+              <div className="min-w-0 overflow-hidden">
                 <label
                   htmlFor="calendar-edit-start-date"
                   className="block text-xs font-medium mb-1"
@@ -1571,7 +1571,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                       setEditEndDate(e.target.value);
                     }
                   }}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${
                     isDark
                       ? 'bg-slate-950 border-slate-700 text-white'
                       : 'bg-white border-slate-300 text-slate-900'

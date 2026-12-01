@@ -691,9 +691,9 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
       aria-modal="true"
       aria-labelledby="photo-watermark-title"
       data-testid="photo-watermark-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 no-print"
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 no-print pb-safe"
     >
-      <div className="w-full max-w-lg max-h-[88vh] overflow-y-auto rounded-2xl border border-slate-800 bg-slate-900 text-slate-100 p-4 sm:p-6 shadow-2xl">
+      <div className="w-[calc(100vw-1.5rem)] sm:w-full max-w-lg max-h-[90dvh] overflow-y-auto overflow-x-hidden rounded-2xl border border-slate-800 bg-slate-900 text-slate-100 p-4 sm:p-6 pb-safe shadow-2xl">
         <div className="flex items-center justify-between pb-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             <Camera className="w-5 h-5 text-[#00B4D8]" />
@@ -828,7 +828,7 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
               className="relative rounded-xl overflow-hidden border border-slate-700 bg-slate-950 flex flex-col items-center justify-center"
             >
               {isCameraStreaming && !uploadedObjectUrl ? (
-                <div className="relative w-full flex items-center justify-center bg-slate-950">
+                <div className="relative w-full flex flex-col items-center justify-center bg-slate-950">
                   <video
                     ref={videoRef}
                     autoPlay
@@ -850,7 +850,7 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
                       }
                     }}
                     data-testid="live-front-camera-video"
-                    className="w-full max-h-[360px] object-contain block scale-x-[-1] mx-auto"
+                    className="w-full max-h-[340px] sm:max-h-[380px] object-contain block scale-x-[-1] mx-auto"
                   />
                   <div className="absolute top-3 left-3 px-2.5 py-1 rounded-md bg-slate-950/85 border border-[#00B4D8]/40 text-[11px] font-mono font-bold text-[#00B4D8] flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
@@ -858,26 +858,29 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
                       LIVE FRONT CAM · {selectedMode} ({photoOrientation.toUpperCase()})
                     </span>
                   </div>
-                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950 via-slate-950/85 to-transparent p-3 flex items-center justify-between gap-2">
-                    <div className="text-[11px] text-slate-200 truncate">
-                      <p className="font-mono font-bold text-[#00B4D8]">
+
+                  {/* Prominent Ergonomic Shutter Dock (64px-80px Shutter Button + Safe Bottom Padding) */}
+                  <div className="w-full bg-gradient-to-t from-slate-950 via-slate-950/95 to-slate-900/90 border-t border-slate-800/80 px-4 pt-3.5 pb-5 pb-safe flex flex-col items-center gap-2">
+                    <div className="w-full text-center text-[11px] text-slate-300 truncate">
+                      <span className="font-mono font-bold text-[#00B4D8]">
                         {checkInTime} WIB · {staffName}
-                      </p>
-                      <p className="text-slate-300 truncate">
-                        {finalResolvedAddress}
-                      </p>
+                      </span>{' '}
+                      · <span>{finalResolvedAddress}</span>
                     </div>
                     <button
                       type="button"
+                      aria-label="Ambil Foto Kehadiran"
                       data-testid="capture-live-camera-btn"
                       onClick={() => {
                         void captureFrameFromVideo();
                       }}
-                      className="shrink-0 px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-lg flex items-center gap-1.5"
+                      className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-b from-[#00B4D8] to-[#0277BD] text-white ring-4 ring-white/95 border-4 border-slate-950 shadow-[0_0_28px_rgba(0,180,216,0.65)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
                     >
-                      <Camera className="w-4 h-4" />
-                      <span>Ambil Foto</span>
+                      <Camera className="w-7 h-7 sm:w-9 sm:h-9 stroke-[2.2]" />
                     </button>
+                    <span className="text-[11px] font-bold tracking-wide text-sky-200">
+                      Ketuk Tombol untuk Ambil Foto
+                    </span>
                   </div>
                 </div>
               ) : uploadedObjectUrl ? (
@@ -936,6 +939,33 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
                     : 'w-full max-h-[360px] object-contain block mx-auto'
                 }
               />
+
+              {/* Fallback Large Shutter Dock when live stream is inactive and no photo is uploaded yet */}
+              {!isCameraStreaming && !uploadedObjectUrl && (
+                <div className="w-full bg-slate-950/95 border-t border-slate-800 px-4 pt-3.5 pb-5 pb-safe flex flex-col items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Buka Kamera & Ambil Foto"
+                    data-testid="fallback-shutter-camera-btn"
+                    onClick={() => {
+                      const nativeInput = document.getElementById(
+                        'modal-checkin-file-input'
+                      ) as HTMLInputElement | null;
+                      if (cameraError && nativeInput) {
+                        nativeInput.click();
+                      } else {
+                        void startFrontCamera();
+                      }
+                    }}
+                    className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-b from-[#00B4D8] to-[#0277BD] text-white ring-4 ring-white/95 border-4 border-slate-950 shadow-[0_0_28px_rgba(0,180,216,0.65)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
+                  >
+                    <Camera className="w-7 h-7 sm:w-9 sm:h-9 stroke-[2.2]" />
+                  </button>
+                  <span className="text-[11px] font-bold tracking-wide text-sky-200">
+                    Ketuk Tombol Kamera untuk Ambil Selfie
+                  </span>
+                </div>
+              )}
             </div>
 
             {cameraError && !uploadedObjectUrl && (
