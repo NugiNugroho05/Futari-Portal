@@ -1677,14 +1677,15 @@ export async function exportPettyCashExcelWithImages(
   worksheet.columns = [
     { header: 'No', key: 'no', width: 7 },
     { header: 'Tanggal Struk', key: 'receipt_date', width: 16 },
-    { header: 'Merchant / Vendor', key: 'merchant', width: 30 },
-    { header: 'Kategori', key: 'category', width: 26 },
-    { header: 'Diinput Oleh (submitted_by)', key: 'submitted_by', width: 28 },
+    { header: 'Merchant / Toko', key: 'merchant', width: 30 },
+    { header: 'Kategori', key: 'category', width: 28 },
+    { header: 'Diinput Oleh', key: 'submitted_by', width: 26 },
     { header: 'Nominal (IDR)', key: 'amount', width: 20 },
-    { header: 'Foto Struk Fisik (Embedded)', key: 'receipt_image', width: 28 },
+    { header: 'Foto Struk Fisik', key: 'receipt_image', width: 28 },
+    { header: 'Tautan Foto Struk', key: 'receipt_link', width: 24 },
   ];
 
-  worksheet.mergeCells('A1:G1');
+  worksheet.mergeCells('A1:H1');
   const titleCell = worksheet.getCell('A1');
   titleCell.value = `${LEGAL_COMPANY_ENTITY_NAME} — LAPORAN PETTY CASH EVENT: ${eventDisplayName.toUpperCase()}`;
   titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -1696,25 +1697,27 @@ export async function exportPettyCashExcelWithImages(
   titleCell.alignment = { vertical: 'middle', horizontal: 'left' };
   worksheet.getRow(1).height = 28;
 
-  worksheet.mergeCells('A2:G2');
+  worksheet.mergeCells('A2:H2');
   worksheet.getCell('A2').value = `Event ID: ${targetEventId}   |   Status: ${statusStr}   |   Dibuat Oleh: ${createdByStr}`;
   worksheet.getCell('A2').font = { name: 'Calibri', size: 11, bold: true };
 
-  worksheet.mergeCells('A3:G3');
-  worksheet.getCell('A3').value = `Authorized Personnel: ${authorizedEmailsList}`;
+  worksheet.mergeCells('A3:H3');
+  worksheet.getCell('A3').value = `Personel Diotorisasi: ${authorizedEmailsList}`;
   worksheet.getCell('A3').font = { name: 'Calibri', size: 10, italic: true };
 
-  worksheet.mergeCells('A4:G4');
-  worksheet.getCell('A4').value = `Dana Approval: ${formatIDR(
+  worksheet.mergeCells('A4:H4');
+  worksheet.getCell('A4').value = `Approved Budget: ${formatIDR(
     approvedBudget
-  )}   |   Total Pengeluaran: ${formatIDR(
+  )}   |   Total Terpakai: ${formatIDR(
     totalSpent
-  )}   |   ${remainingBalanceLabel}: ${formatIDR(remainingBalance)}`;
+  )}   |   ${remainingBalanceLabel}: ${formatIDR(remainingBalance)}${
+    remainingBalance < 0 ? ' (OVER-BUDGET!)' : ''
+  }`;
   worksheet.getCell('A4').font = {
     name: 'Calibri',
     size: 11,
     bold: true,
-    color: { argb: 'FF047857' },
+    color: { argb: remainingBalance < 0 ? 'FFDC2626' : 'FF047857' },
   };
 
   worksheet.getRow(5).values = [];
@@ -1724,11 +1727,12 @@ export async function exportPettyCashExcelWithImages(
   headerRow.values = [
     'No',
     'Tanggal Struk',
-    'Merchant / Vendor',
+    'Merchant / Toko',
     'Kategori',
-    'Diinput Oleh (submitted_by)',
+    'Diinput Oleh',
     'Nominal (IDR)',
-    'Foto Struk Fisik (Embedded)',
+    'Foto Struk Fisik',
+    'Tautan Foto Struk',
   ];
   headerRow.height = 24;
   headerRow.eachCell((cell) => {
@@ -1763,6 +1767,11 @@ export async function exportPettyCashExcelWithImages(
       submittedByVal,
       Number(exp.amount) || 0,
       '',
+      receiptUrlVal && receiptUrlVal.startsWith('http')
+        ? { text: 'Buka Foto Struk Asli', hyperlink: receiptUrlVal }
+        : receiptUrlVal
+        ? 'Terlampir'
+        : '-',
     ];
     row.height = 95;
 
@@ -1770,12 +1779,24 @@ export async function exportPettyCashExcelWithImages(
       cell.alignment = {
         vertical: 'middle',
         horizontal:
-          colNumber === 1 ? 'center' : colNumber === 6 ? 'right' : 'left',
+          colNumber === 1 || colNumber === 8
+            ? 'center'
+            : colNumber === 6
+            ? 'right'
+            : 'left',
         wrapText: true,
       };
       if (colNumber === 6) {
         cell.numFmt = '"IDR" #,##0';
         cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0277BD' } };
+      } else if (colNumber === 8 && receiptUrlVal.startsWith('http')) {
+        cell.font = {
+          name: 'Calibri',
+          size: 10,
+          underline: true,
+          bold: true,
+          color: { argb: 'FF0284C7' },
+        };
       } else {
         cell.font = { name: 'Calibri', size: 10 };
       }
@@ -1816,10 +1837,11 @@ export async function exportPettyCashExcelWithImages(
     '',
     '',
     '',
-    `Dana Approval: ${formatIDR(approvedBudget)}`,
-    'TOTAL PENGELUARAN EVENT',
+    `Approved Budget: ${formatIDR(approvedBudget)}`,
+    'TOTAL TERPAKAI',
     totalSpent,
     `${remainingBalanceLabel}: ${formatIDR(remainingBalance)}`,
+    remainingBalance < 0 ? 'OVER-BUDGET' : 'SESUAI PLAFON',
   ];
   totalRow.height = 26;
   totalRow.eachCell({ includeEmpty: true }, (cell, colNumber) => {
@@ -1878,6 +1900,517 @@ export async function exportPettyCashExcelWithImages(
     cloudUrl,
     localFileName,
     summaryMessage: `File Excel (${localFileName}) untuk event "${eventDisplayName}" berhasil diunduh.`,
+  };
+}
+
+/**
+ * Generates and downloads an official multi-page A4 PDF Petty Cash Report (`%PDF-1.4`)
+ * complete with `PT HAMPARAN IDEA UTAMA` letterhead, real-time balance summary, transaction table,
+ * clickable `[Buka Struk]` hyperlinks, embedded receipt image gallery, and Finance/PIC signature block.
+ */
+export async function exportPettyCashReportPDF(
+  eventBudget: EventBudgetRecord,
+  expenses: PettyCashRecord[]
+): Promise<WorkspaceExportResult> {
+  const targetEventId = eventBudget.id || eventBudget.eventId;
+  const eventDisplayName =
+    eventBudget.event_name || eventBudget.eventName || 'Event Operasional Futari';
+
+  let transactionsToExport: PettyCashRecord[] = expenses;
+  if (
+    transactionsToExport.length === 0 &&
+    targetEventId &&
+    targetEventId !== 'evt_none'
+  ) {
+    try {
+      const { data: dbRows } = await supabase
+        .from('pc_transactions')
+        .select('*')
+        .eq('event_id', targetEventId)
+        .order('receipt_date', { ascending: true });
+      if (Array.isArray(dbRows) && dbRows.length > 0) {
+        transactionsToExport = dbRows.map((row: any) => ({
+          id: String(row.id),
+          eventId: String(row.event_id),
+          event_id: String(row.event_id),
+          eventName: eventDisplayName,
+          involvedPersonnel: eventBudget.authorized_personnel || [],
+          involvedPersonnelIds: eventBudget.involvedPersonnelIds || [],
+          involvedStaffIds: eventBudget.involvedStaffIds || [],
+          involvedPersonnelNames: eventBudget.involvedPersonnelNames || [],
+          merchant: row.merchant || '-',
+          date: row.receipt_date || '-',
+          receipt_date: row.receipt_date || '-',
+          amount: Number(row.amount) || 0,
+          category: row.category || '-',
+          receiptLabel: 'Receipt_Image.jpg',
+          receiptDataUrl: row.receipt_url || '',
+          receipt_url: row.receipt_url || '',
+          submittedBy: row.submitted_by || '-',
+          submitted_by: row.submitted_by || '-',
+        }));
+      }
+    } catch {
+      // Fallback to in-memory expenses
+    }
+  }
+
+  const approvedBudget =
+    Number(eventBudget.approved_budget ?? eventBudget.approvedBudget) || 0;
+  const totalSpent = transactionsToExport.reduce(
+    (s, e) => s + (Number(e.amount) || 0),
+    0
+  );
+  const remainingBalance = approvedBudget - totalSpent;
+  const isOverBudget = remainingBalance < 0;
+  const statusStr = eventBudget.is_completed
+    ? 'SELESAI (CLOSED)'
+    : 'AKTIF (ONGOING)';
+  const authorizedStr =
+    Array.isArray(eventBudget.authorized_personnel) &&
+    eventBudget.authorized_personnel.length > 0
+      ? eventBudget.authorized_personnel.join(', ')
+      : eventBudget.involvedPersonnelNames?.join(', ') || 'Tim Operasional Futari';
+
+  const localFileName = `Laporan_Petty_Cash_${eventDisplayName.replace(
+    /[^a-zA-Z0-9]/g,
+    '_'
+  )}.pdf`;
+
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    const width = 1240;
+    const height = 1754;
+    const marginX = 56;
+    const contentW = width - marginX * 2; // 1128
+    const logoImg = await loadImageElement('/logoFUTARI-1_5.png');
+
+    const pages: RenderedPdfPageSpec[] = [];
+    const chunks: PettyCashRecord[][] = [];
+    if (transactionsToExport.length === 0) {
+      chunks.push([]);
+    } else {
+      chunks.push(transactionsToExport.slice(0, 14));
+      for (let off = 14; off < transactionsToExport.length; off += 20) {
+        chunks.push(transactionsToExport.slice(off, off + 20));
+      }
+    }
+
+    const colWidths = [56, 126, 260, 220, 186, 160, 120]; // Sum = 1128
+    const colHeaders = [
+      'No',
+      'Tanggal',
+      'Merchant / Toko',
+      'Kategori',
+      'Diinput Oleh',
+      'Nominal (IDR)',
+      'Bukti Struk',
+    ];
+
+    let runningRowIndex = 0;
+
+    for (let pIdx = 0; pIdx < chunks.length; pIdx++) {
+      const chunk = chunks[pIdx];
+      const isFirstPage = pIdx === 0;
+      const isLastTablePage = pIdx === chunks.length - 1;
+      const links: PdfClickableLinkSpec[] = [];
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+
+      let y = await drawOfficialPtHeader(
+        ctx,
+        width,
+        logoImg,
+        'LAPORAN PERTANGGUNGJAWABAN PETTY CASH EVENT'
+      );
+
+      if (isFirstPage) {
+        // Event Metadata Card
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(marginX, y, contentW, 96);
+        ctx.strokeRect(marginX, y, contentW, 96);
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '13px sans-serif';
+        ctx.fillText('Nama Event:', marginX + 18, y + 28);
+        ctx.fillText('Personel Otorisasi:', marginX + 18, y + 58);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 14.5px sans-serif';
+        ctx.fillText(eventDisplayName.slice(0, 48), marginX + 165, y + 28);
+        ctx.font = '12.5px sans-serif';
+        ctx.fillText(authorizedStr.slice(0, 72), marginX + 165, y + 58);
+
+        ctx.fillStyle = '#64748b';
+        ctx.font = '13px sans-serif';
+        ctx.fillText('Status Event:', marginX + 700, y + 28);
+        ctx.fillText('Dibuat Oleh:', marginX + 700, y + 58);
+
+        ctx.fillStyle = eventBudget.is_completed ? '#047857' : '#0277BD';
+        ctx.font = 'bold 13.5px sans-serif';
+        ctx.fillText(statusStr, marginX + 815, y + 28);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '13px sans-serif';
+        ctx.fillText(
+          (eventBudget.created_by || '-').slice(0, 34),
+          marginX + 815,
+          y + 58
+        );
+
+        y += 112;
+
+        // 3 Financial Summary Boxes
+        const gap = 14;
+        const boxW = (contentW - gap * 2) / 3;
+        const boxH = 84;
+
+        // Box 1: Approved Budget
+        ctx.fillStyle = '#f0f9ff';
+        ctx.strokeStyle = '#bae6fd';
+        ctx.fillRect(marginX, y, boxW, boxH);
+        ctx.strokeRect(marginX, y, boxW, boxH);
+        ctx.fillStyle = '#0277BD';
+        ctx.font = 'bold 11.5px sans-serif';
+        ctx.fillText('APPROVED BUDGET (PLAFON AWAL)', marginX + 14, y + 24);
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 19px monospace';
+        ctx.fillText(formatIDR(approvedBudget), marginX + 14, y + 56);
+
+        // Box 2: Total Terpakai
+        const b2X = marginX + boxW + gap;
+        ctx.fillStyle = '#fffbeb';
+        ctx.strokeStyle = '#fde68a';
+        ctx.fillRect(b2X, y, boxW, boxH);
+        ctx.strokeRect(b2X, y, boxW, boxH);
+        ctx.fillStyle = '#b45309';
+        ctx.font = 'bold 11.5px sans-serif';
+        ctx.fillText(
+          `TOTAL TERPAKAI (${transactionsToExport.length} STRUK)`,
+          b2X + 14,
+          y + 24
+        );
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 19px monospace';
+        ctx.fillText(formatIDR(totalSpent), b2X + 14, y + 56);
+
+        // Box 3: Sisa Saldo / Over-Budget
+        const b3X = b2X + boxW + gap;
+        ctx.fillStyle = isOverBudget ? '#fef2f2' : '#ecfdf5';
+        ctx.strokeStyle = isOverBudget ? '#fca5a5' : '#a7f3d0';
+        ctx.fillRect(b3X, y, boxW, boxH);
+        ctx.strokeRect(b3X, y, boxW, boxH);
+        ctx.fillStyle = isOverBudget ? '#dc2626' : '#047857';
+        ctx.font = 'bold 11.5px sans-serif';
+        ctx.fillText(
+          isOverBudget
+            ? 'SISA SALDO (OVER-BUDGET!)'
+            : eventBudget.is_completed
+            ? 'SISA DANA DIKEMBALIKAN KE KANTOR'
+            : 'SISA SALDO PETTY CASH',
+          b3X + 14,
+          y + 24
+        );
+        ctx.font = 'bold 19px monospace';
+        ctx.fillText(formatIDR(remainingBalance), b3X + 14, y + 56);
+
+        y += boxH + 18;
+      }
+
+      // Table Header
+      const headerH = 40;
+      ctx.fillStyle = '#0277BD';
+      ctx.fillRect(marginX, y, contentW, headerH);
+      let hx = marginX;
+      colHeaders.forEach((hdr, i) => {
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 12.5px sans-serif';
+        ctx.fillText(hdr, hx + 10, y + 25);
+        hx += colWidths[i];
+      });
+      y += headerH;
+
+      const rowH = 54;
+      if (chunk.length === 0) {
+        ctx.fillStyle = '#ffffff';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.fillRect(marginX, y, contentW, 58);
+        ctx.strokeRect(marginX, y, contentW, 58);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '13px sans-serif';
+        ctx.fillText(
+          'Belum ada transaksi pengeluaran yang tercatat pada event ini.',
+          marginX + 18,
+          y + 34
+        );
+        y += 58;
+      } else {
+        chunk.forEach((tx, idx) => {
+          runningRowIndex += 1;
+          ctx.fillStyle = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+          ctx.strokeStyle = '#cbd5e1';
+          ctx.lineWidth = 1;
+          ctx.fillRect(marginX, y, contentW, rowH);
+          ctx.strokeRect(marginX, y, contentW, rowH);
+
+          let rx = marginX;
+          const cells = [
+            String(runningRowIndex),
+            tx.receipt_date || tx.date || '-',
+            (tx.merchant || '-').slice(0, 32),
+            (tx.category || '-').slice(0, 28),
+            (tx.submitted_by || tx.submittedBy || '-').slice(0, 24),
+            formatIDR(Number(tx.amount) || 0),
+          ];
+          cells.forEach((txt, cIdx) => {
+            if (cIdx > 0) {
+              ctx.beginPath();
+              ctx.moveTo(rx, y);
+              ctx.lineTo(rx, y + rowH);
+              ctx.stroke();
+            }
+            ctx.fillStyle = cIdx === 5 ? '#0277BD' : '#0f172a';
+            ctx.font =
+              cIdx === 5
+                ? 'bold 12.5px monospace'
+                : cIdx === 2
+                ? 'bold 12.5px sans-serif'
+                : '12px sans-serif';
+            ctx.fillText(txt, rx + 8, y + 32);
+            rx += colWidths[cIdx];
+          });
+
+          // Receipt link column
+          ctx.beginPath();
+          ctx.moveTo(rx, y);
+          ctx.lineTo(rx, y + rowH);
+          ctx.stroke();
+          const rUrl = tx.receipt_url || tx.receiptDataUrl || '';
+          if (rUrl && rUrl.startsWith('http')) {
+            ctx.fillStyle = '#0284c7';
+            ctx.font = 'bold 12px sans-serif';
+            ctx.fillText('[Buka Struk]', rx + 12, y + 32);
+            links.push({
+              x: rx + 6,
+              y: y + 10,
+              w: colWidths[6] - 12,
+              h: rowH - 20,
+              url: rUrl,
+            });
+          } else {
+            ctx.fillStyle = '#64748b';
+            ctx.font = '11.5px sans-serif';
+            ctx.fillText(rUrl ? 'Terlampir' : '-', rx + 14, y + 32);
+          }
+
+          y += rowH;
+        });
+      }
+
+      if (isLastTablePage) {
+        // Total Row
+        const totH = 44;
+        ctx.fillStyle = '#f1f5f9';
+        ctx.strokeStyle = '#0277BD';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(marginX, y, contentW, totH);
+        ctx.strokeRect(marginX, y, contentW, totH);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText('TOTAL PENGELUARAN EVENT', marginX + 18, y + 27);
+
+        ctx.fillStyle = '#0277BD';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText(formatIDR(totalSpent), marginX + 856, y + 27);
+
+        y += totH + 46;
+
+        // Official Signature Block
+        if (y + 165 < height - 56) {
+          const leftSigX = marginX + 90;
+          const rightSigX = width - marginX - 340;
+          ctx.fillStyle = '#334155';
+          ctx.font = 'bold 13.5px sans-serif';
+          ctx.fillText('Diserahkan Oleh (PIC Event),', leftSigX, y);
+          ctx.fillText('Diperiksa & Disetujui (Finance),', rightSigX, y);
+
+          ctx.strokeStyle = '#94a3b8';
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(leftSigX, y + 98);
+          ctx.lineTo(leftSigX + 240, y + 98);
+          ctx.moveTo(rightSigX, y + 98);
+          ctx.lineTo(rightSigX + 240, y + 98);
+          ctx.stroke();
+
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 13px sans-serif';
+          ctx.fillText(
+            (eventBudget.created_by || 'PIC Operasional Futari').slice(0, 32),
+            leftSigX,
+            y + 118
+          );
+          ctx.fillText('Divisi Finance — PT Hamparan Idea Utama', rightSigX, y + 118);
+        }
+      }
+
+      pages.push({
+        jpegDataUrl: canvas.toDataURL('image/jpeg', 0.9),
+        pixelWidth: width,
+        pixelHeight: height,
+        links,
+      });
+    }
+
+    // Optional Receipt Attachment Gallery Pages (4 receipts per page, 2x2 grid)
+    const receiptsWithUrls = transactionsToExport.filter(
+      (tx) => (tx.receipt_url || tx.receiptDataUrl || '').trim().length > 0
+    );
+    for (let g = 0; g < receiptsWithUrls.length; g += 4) {
+      const batch = receiptsWithUrls.slice(g, g + 4);
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) continue;
+
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+
+      let ay = await drawOfficialPtHeader(
+        ctx,
+        width,
+        logoImg,
+        `LAMPIRAN BUKTI STRUK PETTY CASH — ${eventDisplayName.slice(0, 32)}`
+      );
+      ay += 8;
+
+      const links: PdfClickableLinkSpec[] = [];
+      const cardGap = 24;
+      const cardW = (contentW - cardGap) / 2;
+      const cardH = 710;
+
+      for (let k = 0; k < batch.length; k++) {
+        const tx = batch[k];
+        const col = k % 2;
+        const row = Math.floor(k / 2);
+        const cx = marginX + col * (cardW + cardGap);
+        const cy = ay + row * (cardH + cardGap);
+        const rUrl = tx.receipt_url || tx.receiptDataUrl || '';
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = '#cbd5e1';
+        ctx.lineWidth = 1.2;
+        ctx.fillRect(cx, cy, cardW, cardH);
+        ctx.strokeRect(cx, cy, cardW, cardH);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 14px sans-serif';
+        ctx.fillText(
+          `#${g + k + 1} · ${(tx.merchant || '-').slice(0, 34)}`,
+          cx + 16,
+          cy + 28
+        );
+        ctx.fillStyle = '#0277BD';
+        ctx.font = 'bold 14px monospace';
+        ctx.fillText(formatIDR(Number(tx.amount) || 0), cx + 16, cy + 52);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '12px sans-serif';
+        ctx.fillText(
+          `${tx.receipt_date || tx.date} · ${tx.category}`,
+          cx + 16,
+          cy + 74
+        );
+
+        const loadedImg = await loadImageElement(rUrl);
+        const imgBoxX = cx + 16;
+        const imgBoxY = cy + 90;
+        const imgBoxW = cardW - 32;
+        const imgBoxH = cardH - 134;
+
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+        ctx.strokeRect(imgBoxX, imgBoxY, imgBoxW, imgBoxH);
+
+        if (loadedImg && loadedImg.naturalWidth > 0) {
+          const scale = Math.min(
+            imgBoxW / loadedImg.naturalWidth,
+            imgBoxH / loadedImg.naturalHeight
+          );
+          const dw = loadedImg.naturalWidth * scale;
+          const dh = loadedImg.naturalHeight * scale;
+          ctx.drawImage(
+            loadedImg,
+            imgBoxX + (imgBoxW - dw) / 2,
+            imgBoxY + (imgBoxH - dh) / 2,
+            dw,
+            dh
+          );
+        } else {
+          ctx.fillStyle = '#64748b';
+          ctx.font = '13px sans-serif';
+          ctx.fillText(
+            'Klik tautan di bawah untuk membuka foto struk asli',
+            imgBoxX + 24,
+            imgBoxY + imgBoxH / 2
+          );
+        }
+
+        if (rUrl.startsWith('http')) {
+          ctx.fillStyle = '#0284c7';
+          ctx.font = 'bold 12px sans-serif';
+          ctx.fillText(
+            '↗ Buka Foto Struk Resolusi Penuh',
+            cx + 16,
+            cy + cardH - 14
+          );
+          links.push({
+            x: cx + 12,
+            y: cy + cardH - 34,
+            w: cardW - 24,
+            h: 28,
+            url: rUrl,
+          });
+        }
+      }
+
+      pages.push({
+        jpegDataUrl: canvas.toDataURL('image/jpeg', 0.88),
+        pixelWidth: width,
+        pixelHeight: height,
+        links,
+      });
+    }
+
+    if (pages.length > 0) {
+      const pdfBytes = buildMultiPageGraphicalPdf(pages);
+      const blob = new Blob([pdfBytes as unknown as BlobPart], {
+        type: 'application/pdf',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = localFileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 2500);
+    }
+  }
+
+  return {
+    success: true,
+    title: `Laporan Petty Cash PDF — ${eventDisplayName}`,
+    localFileName,
+    summaryMessage: `File PDF (${localFileName}) untuk event "${eventDisplayName}" berhasil diunduh.`,
   };
 }
 

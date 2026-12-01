@@ -24,6 +24,7 @@ import {
   formatBranchDisplay,
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
+  buildGoogleMapsCoordinateUrl,
 } from '../utils/futariLogic';
 
 interface AttendanceReportViewerModalProps {
@@ -600,6 +601,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                                 <img
                                   src={item.photoDataUrl}
                                   alt={`Check-In ${item.date}`}
+                                  referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover"
                                 />
                               </a>
@@ -607,6 +609,27 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                               <div className="h-28 rounded-lg border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
                                 Tidak ada
                               </div>
+                            )}
+                            <p className="text-[9px] text-slate-600 line-clamp-2 leading-tight">
+                              {item.location_address || item.locationWatermark || '-'}
+                            </p>
+                            {buildGoogleMapsCoordinateUrl(
+                              item.latitude,
+                              item.longitude,
+                              item.location_address
+                            ) && (
+                              <a
+                                href={buildGoogleMapsCoordinateUrl(
+                                  item.latitude,
+                                  item.longitude,
+                                  item.location_address
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[9px] font-mono font-bold text-[#0277BD] hover:underline inline-block"
+                              >
+                                [Peta GPS In]
+                              </a>
                             )}
                           </div>
 
@@ -625,6 +648,7 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                                 <img
                                   src={item.checkOutPhotoUrl}
                                   alt={`Check-Out ${item.date}`}
+                                  referrerPolicy="no-referrer"
                                   className="w-full h-full object-cover"
                                 />
                               </a>
@@ -632,6 +656,31 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                               <div className="h-28 rounded-lg border border-dashed border-slate-300 flex items-center justify-center text-slate-400">
                                 Tidak ada
                               </div>
+                            )}
+                            <p className="text-[9px] text-slate-600 line-clamp-2 leading-tight">
+                              {item.check_out_location_address ||
+                                (typeof item.check_out_lat === 'number' &&
+                                typeof item.check_out_lng === 'number'
+                                  ? `${item.check_out_lat.toFixed(5)}, ${item.check_out_lng.toFixed(5)}`
+                                  : '-')}
+                            </p>
+                            {buildGoogleMapsCoordinateUrl(
+                              item.check_out_lat,
+                              item.check_out_lng,
+                              item.check_out_location_address
+                            ) && (
+                              <a
+                                href={buildGoogleMapsCoordinateUrl(
+                                  item.check_out_lat,
+                                  item.check_out_lng,
+                                  item.check_out_location_address
+                                )}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[9px] font-mono font-bold text-emerald-700 hover:underline inline-block"
+                              >
+                                [Peta GPS Out]
+                              </a>
                             )}
                           </div>
 

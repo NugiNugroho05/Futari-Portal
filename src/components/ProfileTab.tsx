@@ -394,10 +394,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         allowedAttendanceViewerIds: currentUser.allowedAttendanceViewerIds,
       });
 
-      // 1. Update Supabase personnel table clearing photo while preserving metadata
+      // 1. Update Supabase personnel table clearing photo while preserving metadata, outfit_type, and gender
       const { error: dbError } = await supabase
         .from('personnel')
-        .update({ avatar_url: encodedNullWithMeta })
+        .update({
+          avatar_url: encodedNullWithMeta,
+          outfit_type: safeOutfitType,
+          gender,
+        })
         .ilike('email', userEmail);
 
       if (dbError) {
@@ -458,6 +462,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         throw new Error('Gagal mendapatkan public URL avatar.');
       }
 
+      const safeOutfitForUpload = sanitizeAvatarOutfitForUser(
+        outfitType,
+        currentUser
+      );
       const encodedAvatarWithMeta = encodePersonnelAvatarUrlWithMetadata(
         avatarUrl,
         {
@@ -469,8 +477,11 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           avatarColor: editAvatarColor || currentUser.avatarColor,
           avatar3DConfig: {
             gender,
-            shirtColor,
-            outfitType,
+            shirtColor:
+              safeOutfitForUpload === 'polkadot_purple'
+                ? '#7C3AED'
+                : shirtColor,
+            outfitType: safeOutfitForUpload,
             hairStyle,
             hairColor,
             useHijab: gender === 'male' ? false : useHijab,
@@ -480,10 +491,14 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         }
       );
 
-      // 3. Update personnel table avatar_url while preserving profile metadata
+      // 3. Update personnel table avatar_url, outfit_type, and gender
       const { error: dbError } = await supabase
         .from('personnel')
-        .update({ avatar_url: encodedAvatarWithMeta })
+        .update({
+          avatar_url: encodedAvatarWithMeta,
+          outfit_type: safeOutfitForUpload,
+          gender,
+        })
         .ilike('email', userEmail);
 
       if (dbError) {

@@ -127,24 +127,12 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
   const [selectedDayStr, setSelectedDayStr] = useState<string>(() => todayDateStr);
   const [isDayViewModalOpen, setIsDayViewModalOpen] = useState<boolean>(false);
 
-  // Multi-Type Entry Form State ('Cuti' | 'Event Kantor' | 'Booking Mobil Operasional')
-  const [entryCategory, setEntryCategory] = useState<CalendarEntryType>('Cuti');
-  const [leaveType, setLeaveType] = useState<
-    'Cuti Tahunan' | 'Izin Sakit' | 'Izin Khusus' | 'Cuti Bersama' | 'Tukar Off'
-  >('Cuti Tahunan');
+  // Dedicated Event Kantor Form State
   const [startDate, setStartDate] = useState<string>(() => todayDateStr);
   const [endDate, setEndDate] = useState<string>(() => todayDateStr);
   const [reason, setReason] = useState<string>('');
   const [eventTitleInput, setEventTitleInput] = useState<string>('');
-  const [eventLocationInput, setEventLocationInput] = useState<string>(
-    'Futari HQ Cipete → JCC Senayan'
-  );
-  // Dynamic "Pilih Mobil" dropdown state populated from `fleetVehicles`
-  const [vehicleNameInput, setVehicleNameInput] = useState<string>(() =>
-    fleetVehicles[0] ? formatFleetVehicleOptionLabel(fleetVehicles[0]) : ''
-  );
-  const [timeSlotInput, setTimeSlotInput] =
-    useState<string>('09:00 - 17:00 WIB');
+  const [eventLocationInput, setEventLocationInput] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
 
   // Edit Vehicle Booking Schedule Modal State (Strictly for `dev` & `executive` roles)
@@ -198,20 +186,6 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
       onDeleteCalendarEvent(bookingId);
     }
   };
-
-  // Keep selected vehicle in sync if fleetVehicles changes
-  useEffect(() => {
-    if (fleetVehicles.length > 0) {
-      const exists = fleetVehicles.some(
-        (v) => formatFleetVehicleOptionLabel(v) === vehicleNameInput
-      );
-      if (!exists) {
-        setVehicleNameInput(formatFleetVehicleOptionLabel(fleetVehicles[0]));
-      }
-    } else {
-      setVehicleNameInput('');
-    }
-  }, [fleetVehicles, vehicleNameInput]);
 
   // Calendar Sync: buildMonthlyCalendarGrid automatically reads `tasks` and renders them on their `deadlineDate`
   const calendarCells = useMemo(
@@ -334,121 +308,27 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
       return;
     }
 
-    if (entryCategory === 'Cuti') {
-      if (!reason.trim()) {
-        setFormError('Alasan pengajuan cuti/izin wajib diisi.');
-        return;
-      }
-
-      const mappedReqType: LeaveRequestTypeCode =
-        leaveType === 'Tukar Off'
-          ? 'SWAP_OFF'
-          : leaveType === 'Izin Sakit'
-          ? 'SICK'
-          : leaveType === 'Izin Khusus'
-          ? 'URGENT_LEAVE'
-          : 'ANNUAL_LEAVE';
-
-      // For Urgent Leave & Tukar Off (requires proof attachment / worked_date), guide user to full attachment modal
-      if (
-        (mappedReqType === 'URGENT_LEAVE' || mappedReqType === 'SWAP_OFF') &&
-        onOpenLeaveRequestModal
-      ) {
-        onOpenLeaveRequestModal(mappedReqType);
-        return;
-      }
-
-      const validation = validateLeaveRequestSubmission({
-        employee: currentUser,
-        existingLeaves: leaves,
-        requestType: mappedReqType,
+    if (!eventTitleInput.trim()) {
+      setFormError('Judul Event Kantor wajib diisi.');
+      return;
+    }
+    if (onAddCalendarEvent) {
+      onAddCalendarEvent({
+        id: `cal_ev_${Date.now()}`,
+        title: eventTitleInput.trim(),
+        eventType: 'Event Kantor',
+        location: eventLocationInput.trim() || 'Futari HQ / Lokasi Event',
         startDate,
         endDate,
-        reason: reason.trim(),
-        hasDoctorNote: false,
-        hasAttachment: false,
-      });
-      if (!validation.valid) {
-        setFormError(validation.error || 'Pengajuan melebihi sisa kuota tahunan.');
-        return;
-      }
-
-      const firstName = currentUser.name.split(' ')[0];
-      const newLeave: LeaveRecordItem = {
-        id: `lv_${Date.now()}`,
-        staffId: currentUser.staffId,
-        staffEmail: currentUser.email,
-        staffName: currentUser.name,
-        role: currentUser.role,
-        divisionLabel: currentUser.divisionLabel,
+        picName: `${currentUser.name} (${currentUser.role})`,
         branch: currentUser.branch,
-        leaveType,
-        requestType: mappedReqType,
-        hasDoctorNote: mappedReqType === 'SICK' ? false : undefined,
-        startDate,
-        endDate,
-        reason: reason.trim(),
-        status: 'Pending',
-        approvalStatus: 'PENDING',
-        badgeLabel: `${firstName} - ${leaveType} [Pending]`,
-      };
-
-      onSubmitLeaveRequest(newLeave);
-      setReason('');
-      return;
+        timeSlot: '09:00 - 18:00 WIB',
+        notes: reason.trim(),
+      });
     }
-
-    if (entryCategory === 'Event Kantor') {
-      if (!eventTitleInput.trim()) {
-        setFormError('Nama Event Kantor wajib diisi.');
-        return;
-      }
-      if (onAddCalendarEvent) {
-        onAddCalendarEvent({
-          id: `cal_ev_${Date.now()}`,
-          title: eventTitleInput.trim(),
-          eventType: 'Event Kantor',
-          location: eventLocationInput.trim() || 'Jakarta / Bandung',
-          startDate,
-          endDate,
-          picName: `${currentUser.name} (${currentUser.role})`,
-          branch: currentUser.branch,
-          timeSlot: timeSlotInput.trim() || '09:00 - 18:00 WIB',
-          notes: reason.trim(),
-        });
-      }
-      setEventTitleInput('');
-      setReason('');
-      return;
-    }
-
-    if (entryCategory === 'Booking Mobil Operasional') {
-      if (!vehicleNameInput.trim()) {
-        setFormError('Pilih Mobil Operasional terlebih dahulu.');
-        return;
-      }
-      if (onAddCalendarEvent) {
-        onAddCalendarEvent({
-          id: `cal_car_${Date.now()}`,
-          title: `Booking Mobil Operasional — ${vehicleNameInput.trim()} (${
-            eventTitleInput.trim() || 'Operasional Lapangan'
-          })`,
-          eventType: 'Booking Mobil Operasional',
-          vehicleName: vehicleNameInput.trim(),
-          location: eventLocationInput.trim() || 'Futari HQ Cipete',
-          startDate,
-          endDate,
-          picName: `${currentUser.name} & M Rio Antoni`,
-          branch: currentUser.branch,
-          timeSlot: timeSlotInput.trim() || '09:00 - 17:00 WIB',
-          notes:
-            reason.trim() ||
-            `Terjadwal oleh ${currentUser.name} — dimonitor oleh M Rio Antoni (Operational).`,
-        });
-      }
-      setEventTitleInput('');
-      setReason('');
-    }
+    setEventTitleInput('');
+    setEventLocationInput('');
+    setReason('');
   };
 
   return (
@@ -966,184 +846,42 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
           <form
             onSubmit={handleCreateEntry}
             data-testid="multi-type-calendar-form"
-            className={`p-3.5 md:p-5 rounded-2xl border ${surfaceCard} space-y-3 md:space-y-4`}
+            className={`p-3.5 md:p-5 rounded-2xl border ${surfaceCard} space-y-3 md:space-y-3.5`}
           >
-            <div className="flex items-center gap-2 text-[#00B4D8]">
-              <PlusCircle className="w-4 h-4" />
-              <h3 className="text-sm font-bold font-display">
-                Tambah Jadwal ke Kalender Operasional
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-[#00B4D8]">
+                <PlusCircle className="w-4 h-4 shrink-0" />
+                <h3 className="text-sm font-bold font-display">
+                  Tambah Event Kantor
+                </h3>
+              </div>
+              <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+                Event Kantor
+              </span>
             </div>
 
-            {/* Category Selector: Cuti | Event Kantor | Booking Mobil Operasional */}
             <div>
-              <label className="block text-xs font-medium mb-1.5">
-                Pilih Tipe Jadwal Kalender
+              <label
+                htmlFor="cal-event-title-input"
+                className="block text-xs font-medium mb-1"
+              >
+                Judul Event *
               </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(
-                  [
-                    'Cuti',
-                    'Event Kantor',
-                    'Booking Mobil Operasional',
-                  ] as const
-                ).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    data-testid={`entry-type-btn-${cat}`}
-                    onClick={() => setEntryCategory(cat)}
-                    className={`py-2 px-2 rounded-lg text-[11px] font-bold border text-center transition-all cursor-pointer ${
-                      entryCategory === cat
-                        ? 'bg-[#0277BD] text-white border-[#00B4D8]'
-                        : isDark
-                        ? 'bg-slate-950 border-slate-800 text-slate-300'
-                        : 'bg-slate-50 border-slate-200 text-slate-700'
-                    }`}
-                  >
-                    {cat === 'Booking Mobil Operasional' ? 'Booking Mobil' : cat}
-                  </button>
-                ))}
-              </div>
+              <input
+                id="cal-event-title-input"
+                data-testid="cal-event-title-input"
+                type="text"
+                required
+                value={eventTitleInput}
+                onChange={(e) => setEventTitleInput(e.target.value)}
+                placeholder="Contoh: Townhall Futari / Produksi Event Senayan"
+                className={`w-full px-3 py-2 rounded-lg text-xs border ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-white border-slate-300 text-slate-900'
+                }`}
+              />
             </div>
-
-            {entryCategory === 'Cuti' && (
-              <div>
-                <label
-                  htmlFor="leave-type-select"
-                  className="block text-xs font-medium mb-1"
-                >
-                  Kategori Cuti / Izin
-                </label>
-                <select
-                  id="leave-type-select"
-                  value={leaveType}
-                  onChange={(e) => setLeaveType(e.target.value as any)}
-                  className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                    isDark
-                      ? 'bg-slate-950 border-slate-700 text-white'
-                      : 'bg-white border-slate-300 text-slate-900'
-                  }`}
-                >
-                  <option value="Cuti Tahunan">Cuti Tahunan</option>
-                  <option value="Izin Sakit">Izin Sakit</option>
-                  <option value="Izin Khusus">Izin Khusus</option>
-                  <option value="Tukar Off">Tukar Off (Event)</option>
-                  <option value="Cuti Bersama">Cuti Bersama</option>
-                </select>
-              </div>
-            )}
-
-            {/* DYNAMIC FLEET DROPDOWN: "Pilih Mobil" populated from `fleetVehicles` state */}
-            {entryCategory === 'Booking Mobil Operasional' && (
-              <div>
-                <label
-                  htmlFor="car-vehicle-select"
-                  className="block text-xs font-semibold text-emerald-400 mb-1"
-                >
-                  Pilih Mobil (Dari Database Manajemen Kendaraan)
-                </label>
-                <select
-                  id="car-vehicle-select"
-                  data-testid="car-vehicle-select"
-                  value={vehicleNameInput}
-                  onChange={(e) => setVehicleNameInput(e.target.value)}
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border ${
-                    isDark
-                      ? 'bg-slate-950 border-slate-700 text-white'
-                      : 'bg-white border-slate-300 text-slate-900'
-                  }`}
-                >
-                  {fleetVehicles.length === 0 ? (
-                    <option value="">
-                      -- Belum ada mobil terdaftar di Manajemen Kendaraan --
-                    </option>
-                  ) : (
-                    fleetVehicles.map((vehicle) => {
-                      const optionLabel = formatFleetVehicleOptionLabel(vehicle);
-                      return (
-                        <option key={vehicle.id} value={optionLabel}>
-                          {optionLabel} — [{vehicle.status} · {vehicle.branch}]
-                        </option>
-                      );
-                    })
-                  )}
-                </select>
-              </div>
-            )}
-
-            {entryCategory !== 'Cuti' && (
-              <>
-                <div>
-                  <label
-                    htmlFor="cal-event-title-input"
-                    className="block text-xs font-medium mb-1"
-                  >
-                    {entryCategory === 'Booking Mobil Operasional'
-                      ? 'Keperluan / Agenda Operasional'
-                      : 'Nama Event Kantor'}
-                  </label>
-                  <input
-                    id="cal-event-title-input"
-                    data-testid="cal-event-title-input"
-                    type="text"
-                    value={eventTitleInput}
-                    onChange={(e) => setEventTitleInput(e.target.value)}
-                    placeholder={
-                      entryCategory === 'Booking Mobil Operasional'
-                        ? 'Contoh: Survey Teknis & Loading Venue Senayan'
-                        : 'Contoh: Townhall Q4 Futari JKT & BDG'
-                    }
-                    className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                      isDark
-                        ? 'bg-slate-950 border-slate-700 text-white'
-                        : 'bg-white border-slate-300 text-slate-900'
-                    }`}
-                  />
-                </div>
-
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label
-                      htmlFor="cal-location-input"
-                      className="block text-xs font-medium mb-1"
-                    >
-                      Rute / Lokasi Tujuan
-                    </label>
-                    <input
-                      id="cal-location-input"
-                      type="text"
-                      value={eventLocationInput}
-                      onChange={(e) => setEventLocationInput(e.target.value)}
-                      className={`w-full px-2.5 py-2 rounded-lg text-xs border ${
-                        isDark
-                          ? 'bg-slate-950 border-slate-700 text-white'
-                          : 'bg-white border-slate-300 text-slate-900'
-                      }`}
-                    />
-                  </div>
-                  <div>
-                    <label
-                      htmlFor="cal-timeslot-input"
-                      className="block text-xs font-medium mb-1"
-                    >
-                      Jam Operasional
-                    </label>
-                    <input
-                      id="cal-timeslot-input"
-                      type="text"
-                      value={timeSlotInput}
-                      onChange={(e) => setTimeSlotInput(e.target.value)}
-                      className={`w-full px-2.5 py-2 rounded-lg text-xs border ${
-                        isDark
-                          ? 'bg-slate-950 border-slate-700 text-white'
-                          : 'bg-white border-slate-300 text-slate-900'
-                      }`}
-                    />
-                  </div>
-                </div>
-              </>
-            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 min-w-0">
               <div className="min-w-0 overflow-hidden">
@@ -1151,11 +889,12 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                   htmlFor="leave-start-date"
                   className="block text-xs font-medium mb-1"
                 >
-                  Tanggal Mulai
+                  Tanggal Mulai *
                 </label>
                 <input
                   id="leave-start-date"
                   type="date"
+                  required
                   value={startDate}
                   onChange={(e) => setStartDate(e.target.value)}
                   className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-2 rounded-lg text-xs font-mono border ${
@@ -1170,11 +909,12 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
                   htmlFor="leave-end-date"
                   className="block text-xs font-medium mb-1"
                 >
-                  Tanggal Selesai
+                  Tanggal Selesai *
                 </label>
                 <input
                   id="leave-end-date"
                   type="date"
+                  required
                   value={endDate}
                   onChange={(e) => setEndDate(e.target.value)}
                   className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-2 rounded-lg text-xs font-mono border ${
@@ -1188,19 +928,38 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
 
             <div>
               <label
+                htmlFor="cal-location-input"
+                className="block text-xs font-medium mb-1"
+              >
+                Lokasi Event
+              </label>
+              <input
+                id="cal-location-input"
+                type="text"
+                value={eventLocationInput}
+                onChange={(e) => setEventLocationInput(e.target.value)}
+                placeholder="Contoh: JCC Senayan / Futari HQ Cipete"
+                className={`w-full px-3 py-2 rounded-lg text-xs border ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-white border-slate-300 text-slate-900'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
                 htmlFor="leave-reason-input"
                 className="block text-xs font-medium mb-1"
               >
-                {entryCategory === 'Cuti'
-                  ? 'Alasan & Handover Tugas'
-                  : 'Catatan Tambahan / Personel Pendamping'}
+                Keterangan Event (Opsional)
               </label>
               <textarea
                 id="leave-reason-input"
                 rows={2}
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="Contoh: Koordinasi bersama Pak M Rio Antoni & tim lapangan..."
+                placeholder="Contoh: Agenda teknis produksi & koordinasi tim..."
                 className={`w-full px-3 py-2 rounded-lg text-xs border ${
                   isDark
                     ? 'bg-slate-950 border-slate-700 text-white'
@@ -1216,7 +975,7 @@ export const LeaveCalendarTab: React.FC<LeaveCalendarTabProps> = ({
               data-testid="submit-calendar-entry-btn"
               className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-md cursor-pointer"
             >
-              Simpan Jadwal ({entryCategory}) ke Kalender
+              Simpan Event Kantor ke Kalender
             </button>
           </form>
 

@@ -138,7 +138,7 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
   const [vehicleFormError, setVehicleFormError] = useState<string>('');
   const vehiclePhotoInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Booking Form State (`vehicle_bookings`: email, vehicle, start_time, end_time, purpose, destination_name, destination_maps_url, approval_status='PENDING')
+  // Booking Form State (`vehicle_bookings`: email, vehicle, start_time, end_time, purpose, destination_name, approval_status='PENDING')
   const defaultTimes = useMemo(() => getDefaultBookingTimes(), []);
   const [selectedVehicleLabel, setSelectedVehicleLabel] = useState<string>(
     () => {
@@ -156,7 +156,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
   );
   const [bookingPurpose, setBookingPurpose] = useState<string>('');
   const [destinationName, setDestinationName] = useState<string>('');
-  const [destinationMapsUrl, setDestinationMapsUrl] = useState<string>('');
   const [bookingFormError, setBookingFormError] = useState<string>('');
   const [bookingSuccessMsg, setBookingSuccessMsg] = useState<string>('');
   const [isSubmittingBooking, setIsSubmittingBooking] =
@@ -175,8 +174,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
   const [editBookingEndTime, setEditBookingEndTime] = useState<string>('');
   const [editBookingPurpose, setEditBookingPurpose] = useState<string>('');
   const [editDestinationName, setEditDestinationName] = useState<string>('');
-  const [editDestinationMapsUrl, setEditDestinationMapsUrl] =
-    useState<string>('');
   const [editApprovalStatus, setEditApprovalStatus] =
     useState<VehicleBookingApprovalStatus>('APPROVED');
   const [editAdminOverrideNote, setEditAdminOverrideNote] =
@@ -319,7 +316,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
     );
     setEditBookingPurpose(booking.purpose || booking.title || '');
     setEditDestinationName(booking.destination_name || booking.location || '');
-    setEditDestinationMapsUrl(booking.destination_maps_url || '');
     setEditApprovalStatus(
       booking.approval_status === 'REJECTED' ? 'PENDING' : 'APPROVED'
     );
@@ -432,7 +428,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
             timeSlot: timeSlotStr,
             location: editDestinationName.trim() || editingBooking.location,
             destination_name: editDestinationName.trim() || null,
-            destination_maps_url: editDestinationMapsUrl.trim() || null,
             approval_status: editApprovalStatus,
             approved_by:
               editApprovalStatus === 'APPROVED'
@@ -581,7 +576,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
     const cleanVehicle = selectedVehicleLabel.trim();
     const cleanPurpose = bookingPurpose.trim();
     const cleanDestination = destinationName.trim();
-    const cleanMapsUrl = destinationMapsUrl.trim();
     const startParsed = new Date(bookingStartTime);
     const endParsed = new Date(bookingEndTime);
 
@@ -661,7 +655,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
       purpose: cleanPurpose,
       title: cleanPurpose,
       destination_name: cleanDestination,
-      destination_maps_url: cleanMapsUrl || null,
       approval_status: 'PENDING',
       eventType: 'Booking Mobil Operasional',
       location: cleanDestination,
@@ -678,7 +671,6 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
       await onBookVehicle(newBooking);
       setBookingPurpose('');
       setDestinationName('');
-      setDestinationMapsUrl('');
       setIsMobileBookingFormOpen(false);
       setBookingSuccessMsg(
         `Pengajuan booking "${cleanVehicle}" menuju ${cleanDestination} berhasil dikirim dengan status PENDING (menunggu persetujuan Pak Rio / Nugi).`
@@ -830,141 +822,111 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5">
-          <div>
-            <label
-              htmlFor="fleet-booking-vehicle-select"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Pilih Unit Mobil *
-            </label>
-            <select
-              id="fleet-booking-vehicle-select"
-              data-testid="fleet-booking-vehicle-select"
-              value={selectedVehicleLabel}
-              onChange={(e) => setSelectedVehicleLabel(e.target.value)}
-              className={`w-full px-3 py-2.5 rounded-lg text-xs font-semibold border ${inputCls}`}
-            >
-              {selectableVehicles.map((v) => {
-                const label = formatFleetVehicleOptionLabel(v);
-                const cond =
-                  v.condition_status === 'TROUBLE' ? 'TROUBLE' : 'AVAILABLE';
-                return (
-                  <option key={v.id} value={label}>
-                    {label} — [{cond}]
-                  </option>
-                );
-              })}
-            </select>
-          </div>
+        <div className="space-y-3.5">
+          {/* Baris Atas: 3 Kolom (Pilih Unit Mobil, Tanggal & Jam Mulai, Tanggal & Jam Selesai) */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+            <div>
+              <label
+                htmlFor="fleet-booking-vehicle-select"
+                className="block text-xs font-semibold text-[#00B4D8] mb-1"
+              >
+                Pilih Unit Mobil *
+              </label>
+              <select
+                id="fleet-booking-vehicle-select"
+                data-testid="fleet-booking-vehicle-select"
+                value={selectedVehicleLabel}
+                onChange={(e) => setSelectedVehicleLabel(e.target.value)}
+                className={`w-full px-3 py-2.5 rounded-lg text-xs font-semibold border ${inputCls}`}
+              >
+                {selectableVehicles.map((v) => {
+                  const label = formatFleetVehicleOptionLabel(v);
+                  const cond =
+                    v.condition_status === 'TROUBLE' ? 'TROUBLE' : 'AVAILABLE';
+                  return (
+                    <option key={v.id} value={label}>
+                      {label} — [{cond}]
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
 
-          <div>
-            <label
-              htmlFor="fleet-booking-start-time-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Tanggal &amp; Jam Mulai *
-            </label>
-            <input
-              id="fleet-booking-start-time-input"
-              data-testid="fleet-booking-start-time-input"
-              type="datetime-local"
-              required
-              value={bookingStartTime}
-              onChange={(e) => setBookingStartTime(e.target.value)}
-              className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="fleet-booking-end-time-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Tanggal &amp; Jam Selesai *
-            </label>
-            <input
-              id="fleet-booking-end-time-input"
-              data-testid="fleet-booking-end-time-input"
-              type="datetime-local"
-              required
-              value={bookingEndTime}
-              onChange={(e) => setBookingEndTime(e.target.value)}
-              className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="fleet-booking-purpose-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Keperluan Operasional *
-            </label>
-            <input
-              id="fleet-booking-purpose-input"
-              data-testid="fleet-booking-purpose-input"
-              type="text"
-              required
-              value={bookingPurpose}
-              onChange={(e) => setBookingPurpose(e.target.value)}
-              placeholder="Contoh: Loading peralatan produksi event"
-              className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="fleet-booking-destination-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Lokasi / Nama Tujuan *
-            </label>
-            <input
-              id="fleet-booking-destination-input"
-              data-testid="fleet-booking-destination-input"
-              type="text"
-              required
-              value={destinationName}
-              onChange={(e) => setDestinationName(e.target.value)}
-              placeholder="Contoh: JCC Senayan Hall B, Jakarta Pusat"
-              className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
-            />
-          </div>
-
-          <div>
-            <label
-              htmlFor="fleet-booking-maps-url-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Link Google Maps Tujuan (Opsional)
-            </label>
-            <div className="flex items-center gap-1.5">
+            <div>
+              <label
+                htmlFor="fleet-booking-start-time-input"
+                className="block text-xs font-semibold text-[#00B4D8] mb-1"
+              >
+                Tanggal &amp; Jam Mulai *
+              </label>
               <input
-                id="fleet-booking-maps-url-input"
-                data-testid="fleet-booking-maps-url-input"
-                type="url"
-                value={destinationMapsUrl}
-                onChange={(e) => setDestinationMapsUrl(e.target.value)}
-                placeholder="https://maps.app.goo.gl/..."
+                id="fleet-booking-start-time-input"
+                data-testid="fleet-booking-start-time-input"
+                type="datetime-local"
+                required
+                value={bookingStartTime}
+                onChange={(e) => setBookingStartTime(e.target.value)}
+                className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="fleet-booking-end-time-input"
+                className="block text-xs font-semibold text-[#00B4D8] mb-1"
+              >
+                Tanggal &amp; Jam Selesai *
+              </label>
+              <input
+                id="fleet-booking-end-time-input"
+                data-testid="fleet-booking-end-time-input"
+                type="datetime-local"
+                required
+                value={bookingEndTime}
+                onChange={(e) => setBookingEndTime(e.target.value)}
+                className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+              />
+            </div>
+          </div>
+
+          {/* Baris Bawah: 2 Kolom Proporsional (Keperluan Operasional & Lokasi / Nama Tujuan) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+            <div>
+              <label
+                htmlFor="fleet-booking-purpose-input"
+                className="block text-xs font-semibold text-[#00B4D8] mb-1"
+              >
+                Keperluan Operasional *
+              </label>
+              <input
+                id="fleet-booking-purpose-input"
+                data-testid="fleet-booking-purpose-input"
+                type="text"
+                required
+                value={bookingPurpose}
+                onChange={(e) => setBookingPurpose(e.target.value)}
+                placeholder="Contoh: Loading peralatan produksi event"
                 className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
               />
-              {(destinationMapsUrl.trim() || destinationName.trim()) && (
-                <a
-                  href={
-                    destinationMapsUrl.trim() ||
-                    `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                      destinationName.trim()
-                    )}`
-                  }
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  title="Preview Lokasi di Google Maps"
-                  className="p-2 rounded-lg bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 shrink-0"
-                >
-                  <MapPin className="w-4 h-4" />
-                </a>
-              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="fleet-booking-destination-input"
+                className="block text-xs font-semibold text-[#00B4D8] mb-1"
+              >
+                Lokasi / Nama Tujuan *
+              </label>
+              <input
+                id="fleet-booking-destination-input"
+                data-testid="fleet-booking-destination-input"
+                type="text"
+                required
+                value={destinationName}
+                onChange={(e) => setDestinationName(e.target.value)}
+                placeholder="Contoh: JCC Senayan Hall B, Jakarta Pusat"
+                className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
+              />
             </div>
           </div>
         </div>
@@ -1091,12 +1053,11 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
               const destDisplay =
                 booking.destination_name || booking.location || '-';
               const mapsHref =
-                booking.destination_maps_url ||
-                (destDisplay !== '-'
+                destDisplay !== '-'
                   ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
                       destDisplay
                     )}`
-                  : '');
+                  : '';
               const matchedVeh = findVehicleForBooking(booking);
               const approvalSt: VehicleBookingApprovalStatus =
                 booking.approval_status || 'PENDING';
@@ -1720,37 +1681,23 @@ export const FleetManagementTab: React.FC<FleetManagementTabProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  Link Google Maps (`destination_maps_url`)
-                </label>
-                <input
-                  type="url"
-                  value={editDestinationMapsUrl}
-                  onChange={(e) => setEditDestinationMapsUrl(e.target.value)}
-                  placeholder="https://maps.app.goo.gl/..."
-                  className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">
-                  Status Approval Booking
-                </label>
-                <select
-                  value={editApprovalStatus}
-                  onChange={(e) =>
-                    setEditApprovalStatus(
-                      e.target.value as VehicleBookingApprovalStatus
-                    )
-                  }
-                  className={`w-full px-3 py-2 rounded-lg text-xs font-bold border ${inputCls}`}
-                >
-                  <option value="APPROVED">APPROVED (Setujui &amp; Tampil di Kalender)</option>
-                  <option value="PENDING">PENDING (Menunggu)</option>
-                  <option value="REJECTED">REJECTED (Tolak)</option>
-                </select>
-              </div>
+            <div>
+              <label className="block text-xs font-medium mb-1">
+                Status Approval Booking
+              </label>
+              <select
+                value={editApprovalStatus}
+                onChange={(e) =>
+                  setEditApprovalStatus(
+                    e.target.value as VehicleBookingApprovalStatus
+                  )
+                }
+                className={`w-full px-3 py-2 rounded-lg text-xs font-bold border ${inputCls}`}
+              >
+                <option value="APPROVED">APPROVED (Setujui &amp; Tampil di Kalender)</option>
+                <option value="PENDING">PENDING (Menunggu)</option>
+                <option value="REJECTED">REJECTED (Tolak)</option>
+              </select>
             </div>
 
             {/* 4. Admin Override Note */}

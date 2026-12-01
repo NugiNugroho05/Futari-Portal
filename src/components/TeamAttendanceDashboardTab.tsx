@@ -44,9 +44,11 @@ import {
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
   getAttendanceJobDescription,
+  buildGoogleMapsCoordinateUrl,
   toJakartaDateKey,
 } from '../utils/futariLogic';
 import { LeaveApprovalPanel } from './LeaveQuotaAndRequestWidgets';
+import { AttendanceAuditDetailModal } from './AttendanceAuditDetailModal';
 
 interface TeamAttendanceDashboardTabProps {
   currentUser: StaffMemberRecord;
@@ -117,6 +119,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [modeFilter, setModeFilter] = useState<'ALL' | 'WFO' | 'WFE' | 'OFFLINE'>('ALL');
   const [selectedDetailMember, setSelectedDetailMember] = useState<StaffMemberRecord | null>(null);
+  const [selectedAuditRecord, setSelectedAuditRecord] = useState<AttendanceRecord | null>(null);
   const [isMobileControlsOpen, setIsMobileControlsOpen] = useState<boolean>(false);
 
   const fallbackCycles = useMemo(() => getRecentPayrollCycles(new Date(), 12), []);
@@ -1072,29 +1075,74 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                                     {log.overtimeHours || 0} Jam
                                   </span>
                                 </td>
-                                <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-[220px] break-words" title={descText}>
-                                  {descText}
+                                <td className="py-2.5 px-3 text-slate-300 text-[11px] max-w-[240px] break-words space-y-0.5" title={descText}>
+                                  <p className="font-medium">{descText}</p>
+                                  {(log.location_address || log.locationWatermark) && (
+                                    <p className="text-[10px] text-slate-400">
+                                      <strong className="text-[#00B4D8]">In:</strong>{' '}
+                                      {log.location_address || log.locationWatermark}
+                                    </p>
+                                  )}
+                                  {(log.check_out_location_address ||
+                                    (typeof log.check_out_lat === 'number' &&
+                                      typeof log.check_out_lng === 'number')) && (
+                                    <p className="text-[10px] text-emerald-400/90">
+                                      <strong>Out:</strong>{' '}
+                                      {log.check_out_location_address ||
+                                        `${log.check_out_lat?.toFixed(5)}, ${log.check_out_lng?.toFixed(5)}`}
+                                    </p>
+                                  )}
                                 </td>
                                 <td className="py-2.5 px-3 text-[10px] font-mono whitespace-nowrap">
                                   <div className="flex flex-wrap items-center gap-1.5">
+                                    {(log.photoDataUrl ||
+                                      log.checkOutPhotoUrl ||
+                                      typeof log.latitude === 'number' ||
+                                      typeof log.check_out_lat === 'number') && (
+                                      <button
+                                        type="button"
+                                        data-testid={`team-audit-btn-${log.id}`}
+                                        onClick={() => setSelectedAuditRecord(log)}
+                                        className="px-2 py-1 rounded-lg text-[10px] font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 hover:bg-[#00B4D8]/25 inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <MapPin className="w-3 h-3" />
+                                        <span>Audit In/Out</span>
+                                      </button>
+                                    )}
                                     {log.photoDataUrl && (
-                                      <a
-                                        href={log.photoDataUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="text-[#00B4D8] hover:underline"
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedAuditRecord(log)}
+                                        className="text-[#00B4D8] hover:underline cursor-pointer"
                                       >
                                         [Foto In]
-                                      </a>
+                                      </button>
                                     )}
                                     {log.checkOutPhotoUrl && (
-                                      <a
-                                        href={log.checkOutPhotoUrl}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="text-emerald-400 hover:underline"
+                                      <button
+                                        type="button"
+                                        onClick={() => setSelectedAuditRecord(log)}
+                                        className="text-emerald-400 hover:underline cursor-pointer"
                                       >
                                         [Foto Out]
+                                      </button>
+                                    )}
+                                    {buildGoogleMapsCoordinateUrl(
+                                      log.check_out_lat,
+                                      log.check_out_lng,
+                                      log.check_out_location_address
+                                    ) && (
+                                      <a
+                                        href={buildGoogleMapsCoordinateUrl(
+                                          log.check_out_lat,
+                                          log.check_out_lng,
+                                          log.check_out_location_address
+                                        )}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="text-emerald-300 hover:underline"
+                                      >
+                                        [Peta Out]
                                       </a>
                                     )}
                                     {log.leaveAttachmentUrl && (
@@ -1107,9 +1155,13 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                                         [Bukti Izin]
                                       </a>
                                     )}
-                                    {!log.photoDataUrl && !log.checkOutPhotoUrl && !log.leaveAttachmentUrl && (
-                                      <span className="text-slate-500">-</span>
-                                    )}
+                                    {!log.photoDataUrl &&
+                                      !log.checkOutPhotoUrl &&
+                                      !log.leaveAttachmentUrl &&
+                                      typeof log.latitude !== 'number' &&
+                                      typeof log.check_out_lat !== 'number' && (
+                                        <span className="text-slate-500">-</span>
+                                      )}
                                   </div>
                                 </td>
                               </tr>
@@ -1131,6 +1183,13 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
           </div>
         )}
       </AnimatePresence>
+
+      {/* Side-by-Side Check-In vs Clock-Out Audit Comparison Modal */}
+      <AttendanceAuditDetailModal
+        record={selectedAuditRecord}
+        onClose={() => setSelectedAuditRecord(null)}
+        isDark={isDark}
+      />
     </motion.div>
   );
 };

@@ -147,7 +147,33 @@ import {
   sanitizeAvatarOutfitForUser,
   getAvailableOutfitOptionsForUser,
   mapSupabasePersonnelToStaffRecord,
+  mapSupabaseAttendanceRowToRecord,
+  computeCircularVisitSlotOffset,
+  getSmokingLoungeSpec,
+  hasGlobalPettyCashAccess,
+  canUserAccessPcEvent,
+  filterAccessiblePcEvents,
+  mapPcEventRowToEventBudgetRecord,
+  formatJakartaIsoTimestamp,
+  formatJakartaTimeWithSecondsLabel,
+  buildGoogleMapsCoordinateUrl,
+  calculateGpsDistanceMeters,
+  encodeCheckOutPhotoUrlWithAddressFallback,
+  decodeCheckOutPhotoUrlAndAddressFallback,
 } from './futariLogic';
+import {
+  formatJakartaFullDateTimeWithSeconds,
+  computeProportionalCheckOutDimensions,
+  computeCheckOutWatermarkTypography,
+} from '../components/PhotoCheckOutModal';
+import { runReminderCheckout } from '../../api/reminder-checkout';
+import { runReminderOvertime } from '../../api/reminder-overtime';
+import {
+  parseIndonesianReceiptText,
+  parseIdrCurrencyAmount,
+  parseIndonesianReceiptDate,
+  inferReceiptCategory,
+} from './receiptOcrScanner';
 
 test('Database updates: Dina Pratiwi is completely removed, Andri and Tohir (Talent Leaders, JKT) are added', () => {
   const names = SEED_FUTARI_STAFF_FIXTURE.map((s) => s.name);
@@ -2333,7 +2359,6 @@ test('MODUL 2 — Exclusive Vehicle Approver (Pak Rio & Nugi ONLY), Schedule Con
       endDate: '2026-11-30',
       location: 'JCC Senayan',
       destination_name: 'JCC Senayan',
-      destination_maps_url: 'https://maps.google.com/?q=JCC+Senayan',
       approval_status: 'APPROVED',
       admin_override_note: 'Dialihkan ke Granmax oleh Pak Rio',
       last_modified_by: 'Rio',
@@ -2981,4 +3006,378 @@ test('Custom Avatar Outfits: Polkadot Ungu strictly exclusive to Ibu Hilda & Str
   const updatedAdeStriped = afterAdeStriped.find((s) => s.staffId === ade.staffId)!;
   assert.equal(updatedAdeStriped.avatar3DConfig?.outfitType, 'striped_shirt');
   assert.equal(getStaffAvatar3DConfig(updatedAdeStriped).outfitType, 'striped_shirt');
+});
+
+test('Mandatory Photo Check-Out (`check_out_photo_url`), Bright Night Lighting, Circular Anti-Overlap Visit Slots & Straight Smoking Lounge Alignment', () => {
+  // 1. Direct `check_out_photo_url` column maps cleanly onto AttendanceRecord.checkOutPhotoUrl
+  const recDirect = mapSupabaseAttendanceRowToRecord(
+    {
+      id: 901,
+      email: 'nuginugroho2005@gmail.com',
+      mode: 'WFO',
+      check_in_time: '2026-12-01T02:55:00.000Z',
+      clock_out_time: '2026-12-01T11:15:00.000Z',
+      photo_url: 'https://cdn.futari.id/in.jpg',
+      check_out_photo_url: 'https://cdn.futari.id/out-selfie.jpg',
+      check_out_lat: -6.2764,
+      check_out_lng: 106.8019,
+      task_description: 'Selesai koordinasi teknis harian',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  assert.equal(recDirect.photoDataUrl, 'https://cdn.futari.id/in.jpg');
+  assert.equal(recDirect.checkOutPhotoUrl, 'https://cdn.futari.id/out-selfie.jpg');
+  assert.equal(recDirect.check_out_lat, -6.2764);
+  assert.equal(recDirect.check_out_lng, 106.8019);
+  assert.equal(recDirect.status, 'completed');
+
+  // 2. Fallback encoded `#photo_out=` still resolves when `check_out_photo_url` column is null
+  const encodedPair = encodeAttendancePhotoUrlPair(
+    'https://cdn.futari.id/in2.jpg',
+    'https://cdn.futari.id/out2.jpg'
+  );
+  const recFallback = mapSupabaseAttendanceRowToRecord(
+    {
+      id: 902,
+      email: 'nuginugroho2005@gmail.com',
+      mode: 'WFE',
+      check_in_time: '2026-12-01T03:30:00.000Z',
+      clock_out_time: '2026-12-01T13:30:00.000Z',
+      photo_url: encodedPair,
+      check_out_photo_url: null,
+      task_description: 'Event lapangan selesai',
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  assert.equal(recFallback.photoDataUrl, 'https://cdn.futari.id/in2.jpg');
+  assert.equal(recFallback.checkOutPhotoUrl, 'https://cdn.futari.id/out2.jpg');
+
+  // 3. Night mode keeps office lighting bright and clear (`ambientIntensity >= 1.0`, `hemiIntensity >= 1.0`)
+  const nightCfg = getDayNightLightingConfig(22);
+  assert.equal(nightCfg.phase, 'Night');
+  assert.ok(nightCfg.ambientIntensity >= 1.0);
+  assert.ok(nightCfg.hemiIntensity >= 1.0);
+
+  // 4. Circular visit slot offsets around a host desk never overlap each other or the host
+  const hostX = 0;
+  const hostZ = 0;
+  const slots = Array.from({ length: 6 }, (_, k) =>
+    computeCircularVisitSlotOffset(k, hostX, hostZ, false)
+  );
+  for (let i = 0; i < slots.length; i++) {
+    const distToHost = Math.hypot(slots[i].x - hostX, slots[i].z - hostZ);
+    assert.ok(distToHost >= 0.75, `visitor ${i} stands clear of host chair`);
+    for (let j = i + 1; j < slots.length; j++) {
+      const sep = Math.hypot(slots[i].x - slots[j].x, slots[i].z - slots[j].z);
+      assert.ok(sep >= 0.45, `visitors ${i} and ${j} do not overlap (sep=${sep.toFixed(2)}m)`);
+    }
+  }
+
+  // 5. Smoking Lounges are centered straight ahead of each building's EXIT DOOR
+  const jktLounge = getSmokingLoungeSpec(false);
+  const jktCenterX = (jktLounge.minX + jktLounge.maxX) / 2;
+  assert.ok(
+    Math.abs(jktCenterX - VIRTUAL_OFFICE_BUILDINGS.JAKARTA_HQ.exitDoor.x) < 0.05
+  );
+  const jawaLounge = getSmokingLoungeSpec(true);
+  const jawaCenterX = (jawaLounge.minX + jawaLounge.maxX) / 2;
+  assert.ok(
+    Math.abs(jawaCenterX - VIRTUAL_OFFICE_BUILDINGS.BANDUNG_BRANCH.exitDoor.x) < 0.05
+  );
+
+  // 6. `public.personnel` columns `outfit_type` and `gender` hydrate directly & enforce Hilda-only polkadot_purple
+  const mappedHildaCols = mapSupabasePersonnelToStaffRecord({
+    id: 11,
+    name: 'Hildasari Umami',
+    email: 'hildasari@futari.id',
+    role: 'Founder & CEO',
+    division: 'Executive',
+    outfit_type: 'polkadot_purple',
+    gender: 'female',
+  });
+  assert.equal(getStaffAvatar3DConfig(mappedHildaCols).outfitType, 'polkadot_purple');
+  assert.equal(getStaffAvatar3DConfig(mappedHildaCols).gender, 'female');
+
+  const mappedStaffStripedCols = mapSupabasePersonnelToStaffRecord({
+    id: 12,
+    name: 'M Rio Antoni',
+    email: 'rio@futari.id',
+    role: 'Operational',
+    division: 'Operational',
+    outfit_type: 'striped_shirt',
+    gender: 'male',
+  });
+  assert.equal(getStaffAvatar3DConfig(mappedStaffStripedCols).outfitType, 'striped_shirt');
+  assert.equal(getStaffAvatar3DConfig(mappedStaffStripedCols).gender, 'male');
+
+  const mappedNonHildaSanitized = mapSupabasePersonnelToStaffRecord({
+    id: 13,
+    name: 'M Rio Antoni',
+    email: 'rio@futari.id',
+    role: 'Operational',
+    division: 'Operational',
+    outfit_type: 'polkadot_purple',
+    gender: 'male',
+  });
+  assert.equal(getStaffAvatar3DConfig(mappedNonHildaSanitized).outfitType, 'formal_shirt');
+});
+
+test('Petty Cash RBAC Hierarchy (Nugi, Pak Rio, Ibu Hilda, Finance vs Mas Ferdy PIC) & Indonesian Receipt OCR Parser', () => {
+  const nugi = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_nugi')!;
+  const hilda = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_hildasari')!;
+  const rio = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'exec_rio')!;
+  const erlitaFinance = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'fin_erlita')!;
+  const itaFinance = mapSupabasePersonnelToStaffRecord({
+    id: 88,
+    name: 'Ita Finance',
+    email: 'ita.futari@gmail.com',
+    role: 'Finance',
+    division: 'Finance',
+  });
+  const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
+  const alfian = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'des_alfian')!;
+
+  // 1. Super Approvers (Nugi, Ibu Hilda, Pak Rio, Finance/Erlita/Ita) have Full Global Petty Cash Access
+  assert.equal(hasGlobalPettyCashAccess(nugi), true);
+  assert.equal(hasGlobalPettyCashAccess(hilda), true);
+  assert.equal(hasGlobalPettyCashAccess(rio), true);
+  assert.equal(hasGlobalPettyCashAccess(erlitaFinance), true);
+  assert.equal(hasGlobalPettyCashAccess(itaFinance), true);
+
+  // Regular PIC / Staff do NOT have global access unless assigned in `authorized_personnel`
+  assert.equal(hasGlobalPettyCashAccess(ferdy), false);
+  assert.equal(hasGlobalPettyCashAccess(alfian), false);
+
+  // 2. `authorized_personnel` JSONB matching supports both email AND display name (e.g., "Mas Ferdy" or "ferdy@futari.id")
+  const eventByEmail = mapPcEventRowToEventBudgetRecord(
+    {
+      id: 501,
+      event_name: 'Telkomsel NextGen Activation Surabaya',
+      created_by: 'ita.futari@gmail.com',
+      authorized_personnel: ['ferdy@futari.id'],
+      is_completed: false,
+      approved_budget: 25000000,
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  const eventByHonorificName = mapPcEventRowToEventBudgetRecord(
+    {
+      id: 502,
+      event_name: 'Mandiri Fest Bandung 2026',
+      created_by: 'rio@futari.id',
+      authorized_personnel: ['Mas Ferdy'],
+      is_completed: false,
+      approved_budget: 15000000,
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+  const eventOtherTeam = mapPcEventRowToEventBudgetRecord(
+    {
+      id: 503,
+      event_name: 'Internal Executive Retreat',
+      created_by: 'hildasari@futari.id',
+      authorized_personnel: ['ita.futari@gmail.com'],
+      is_completed: false,
+      approved_budget: 10000000,
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+
+  const allPcEvents = [eventByEmail, eventByHonorificName, eventOtherTeam];
+  assert.equal(canUserAccessPcEvent(ferdy, eventByEmail, SEED_FUTARI_STAFF_FIXTURE), true);
+  assert.equal(canUserAccessPcEvent(ferdy, eventByHonorificName, SEED_FUTARI_STAFF_FIXTURE), true);
+  assert.equal(canUserAccessPcEvent(ferdy, eventOtherTeam, SEED_FUTARI_STAFF_FIXTURE), false);
+
+  const ferdyVisible = filterAccessiblePcEvents(ferdy, allPcEvents, SEED_FUTARI_STAFF_FIXTURE);
+  assert.equal(ferdyVisible.length, 2);
+  assert.equal(filterAccessiblePcEvents(alfian, allPcEvents, SEED_FUTARI_STAFF_FIXTURE).length, 0);
+  assert.equal(filterAccessiblePcEvents(rio, allPcEvents, SEED_FUTARI_STAFF_FIXTURE).length, 3);
+  assert.equal(filterAccessiblePcEvents(itaFinance, allPcEvents, SEED_FUTARI_STAFF_FIXTURE).length, 3);
+
+  // 3. Real Indonesian Thermal Receipt OCR Text Parser
+  assert.equal(parseIdrCurrencyAmount('Rp 150.000'), 150000);
+  assert.equal(parseIdrCurrencyAmount('1.285.500,00'), 1285500);
+  assert.equal(parseIndonesianReceiptDate('Tgl: 01/12/2026 14:22'), '2026-12-01');
+  assert.equal(parseIndonesianReceiptDate('01 Des 2026'), '2026-12-01');
+  assert.equal(parseIndonesianReceiptDate('15.11.26'), '2026-11-15');
+
+  const sampleIndomaretReceipt = [
+    'PT INDOMARCO PRISMATAMA',
+    'INDOMARET CIPETE RAYA',
+    'JL. CIPETE RAYA NO. 18 JAKARTA',
+    '01.12.26 - 13:45 / KASIR: RINA',
+    '--------------------------------',
+    'AQUA 600ML X 12       42.000',
+    'ROTI SARI ROTI COKLAT 18.500',
+    'KOPI KENANGAN BOTOL   29.500',
+    '--------------------------------',
+    'HARGA JUAL :          90.000',
+    'TUNAI      :         100.000',
+    'KEMBALI    :          10.000',
+    'TERIMA KASIH SELAMAT BELANJA KEMBALI',
+  ].join('\n');
+
+  const parsedIndomaret = parseIndonesianReceiptText(
+    sampleIndomaretReceipt,
+    '2026-12-02',
+    87
+  );
+  assert.ok(parsedIndomaret.merchant.toUpperCase().includes('INDOMARET'));
+  assert.equal(parsedIndomaret.receiptDate, '2026-12-01');
+  // Must select HARGA JUAL (90000), NOT TUNAI (100000) or KEMBALI (10000)
+  assert.equal(parsedIndomaret.amount, 90000);
+  assert.equal(parsedIndomaret.category, 'Konsumsi & F&B');
+  assert.ok(parsedIndomaret.items.length >= 2);
+
+  const samplePertaminaReceipt = [
+    'PERTAMINA SPBU 34.124.09',
+    'JL. FATMAWATI JAKARTA SELATAN',
+    'Tanggal : 02-12-2026 08:15',
+    'Nama Produk : PERTAMAX',
+    'Volume : 25.00 L',
+    'Total Harga : Rp 337.500',
+    'Tunai : Rp 350.000',
+    'Kembali : Rp 12.500',
+  ].join('\n');
+
+  const parsedPertamina = parseIndonesianReceiptText(
+    samplePertaminaReceipt,
+    '2026-12-02',
+    92
+  );
+  assert.ok(parsedPertamina.merchant.toUpperCase().includes('PERTAMINA'));
+  assert.equal(parsedPertamina.receiptDate, '2026-12-02');
+  assert.equal(parsedPertamina.amount, 337500);
+  assert.equal(parsedPertamina.category, 'Transportasi & BBM');
+  assert.equal(
+    inferReceiptCategory('KABEL ROLL LAKBAN TALI TIES', 'ACE HARDWARE INDONESIA'),
+    'Perlengkapan & Produksi Event'
+  );
+});
+
+test('Clock-Out Timestamp & Geolocation Verification: WIB ISO + Seconds Watermark, `check_out_location_address`, GPS Maps Links & Distance Audit', () => {
+  const sampleMoment = new Date('2026-12-02T11:15:42.000Z'); // 18:15:42 WIB (+07:00)
+
+  // 1. Exact WIB ISO timestamp & full watermark timestamp with seconds
+  const isoWib = formatJakartaIsoTimestamp(sampleMoment);
+  assert.equal(isoWib, '2026-12-02T18:15:42+07:00');
+  assert.equal(
+    formatJakartaFullDateTimeWithSeconds(sampleMoment),
+    '02 Des 2026 • 18:15:42 WIB'
+  );
+  assert.equal(
+    formatJakartaTimeWithSecondsLabel(isoWib, '18:15'),
+    '18:15:42 WIB'
+  );
+
+  // 2. Google Maps coordinate URL & Haversine distance audit between Check-In & Clock-Out
+  const mapsIn = buildGoogleMapsCoordinateUrl(-6.2764, 106.8019);
+  assert.equal(mapsIn, 'https://www.google.com/maps?q=-6.276400,106.801900');
+
+  const sameSpotMeters = calculateGpsDistanceMeters(
+    -6.2764,
+    106.8019,
+    -6.2764,
+    106.8019
+  );
+  assert.equal(sameSpotMeters, 0);
+
+  const nearbyMeters = calculateGpsDistanceMeters(
+    -6.2764,
+    106.8019,
+    -6.2773,
+    106.8019
+  );
+  assert.ok(nearbyMeters !== null && nearbyMeters >= 95 && nearbyMeters <= 105);
+
+  // 3. `public.attendance` row maps `check_out_location_address`, `check_out_lat`, `check_out_lng`, `check_out_photo_url`, `clock_out_time`
+  const mappedDirect = mapSupabaseAttendanceRowToRecord(
+    {
+      id: 901,
+      email: 'ferdy@futari.id',
+      mode: 'WFE',
+      check_in_time: '2026-12-02T09:50:12+07:00',
+      clock_out_time: '2026-12-02T21:30:45+07:00',
+      photo_url: 'https://jadxcsmbtpsfeztqpied.supabase.co/storage/v1/object/public/attendance_photos/ferdy-in.jpg',
+      latitude: -6.2245,
+      longitude: 106.8097,
+      location_address: 'Senayan City Hall, Tanah Abang, Jakarta Pusat',
+      check_out_photo_url:
+        'https://jadxcsmbtpsfeztqpied.supabase.co/storage/v1/object/public/attendance_photos/ferdy-out.jpg',
+      check_out_lat: -6.2246,
+      check_out_lng: 106.8098,
+      check_out_location_address:
+        'Jl. Asia Afrika No. 19, Gelora, Tanah Abang, Jakarta Pusat',
+      task_description: 'Loading produksi panggung & supervisi gladi resik event',
+      is_overtime: true,
+    },
+    SEED_FUTARI_STAFF_FIXTURE
+  );
+
+  assert.equal(mappedDirect.checkInTime, '09:50');
+  assert.equal(mappedDirect.checkOutTime, '21:30');
+  assert.equal(mappedDirect.clockOutIsoTimestamp, '2026-12-02T21:30:45+07:00');
+  assert.equal(
+    mappedDirect.check_out_location_address,
+    'Jl. Asia Afrika No. 19, Gelora, Tanah Abang, Jakarta Pusat'
+  );
+  assert.equal(mappedDirect.check_out_lat, -6.2246);
+  assert.equal(mappedDirect.check_out_lng, 106.8098);
+  assert.equal(
+    mappedDirect.checkOutPhotoUrl,
+    'https://jadxcsmbtpsfeztqpied.supabase.co/storage/v1/object/public/attendance_photos/ferdy-out.jpg'
+  );
+  assert.equal(mappedDirect.overtimeHours, 1.5);
+
+  // 4. Resilient fallback `#out_addr=` roundtrip if column is null/unmigrated
+  const encodedFallback = encodeCheckOutPhotoUrlWithAddressFallback(
+    'https://jadxcsmbtpsfeztqpied.supabase.co/storage/v1/object/public/attendance_photos/out-2.jpg',
+    'Jl. Nusa Indah No.33, Cipete Selatan'
+  );
+  const decodedFallback = decodeCheckOutPhotoUrlAndAddressFallback(encodedFallback);
+  assert.equal(
+    decodedFallback.cleanPhotoUrl,
+    'https://jadxcsmbtpsfeztqpied.supabase.co/storage/v1/object/public/attendance_photos/out-2.jpg'
+  );
+  assert.equal(
+    decodedFallback.fallbackAddress,
+    'Jl. Nusa Indah No.33, Cipete Selatan'
+  );
+});
+
+test('Auto Landscape & Portrait Clock-Out Canvas Dimensions, Watermark Typography Scaling & Zero Email Notification', async () => {
+  // 1. Portrait (HP Vertikal 9:16 -> 720x1280) preserves exact 9:16 aspect ratio
+  const portrait9x16 = computeProportionalCheckOutDimensions(720, 1280, 1080);
+  assert.equal(portrait9x16.orientation, 'portrait');
+  assert.equal(portrait9x16.width, 608);
+  assert.equal(portrait9x16.height, 1080);
+
+  // 2. Ultra-Tall Mobile Portrait (9:20 -> 1080x2400) never squashes horizontally
+  const portrait9x20 = computeProportionalCheckOutDimensions(1080, 2400, 1080);
+  assert.equal(portrait9x20.orientation, 'portrait');
+  assert.equal(portrait9x20.width, 486);
+  assert.equal(portrait9x20.height, 1080);
+
+  // 3. Landscape (HP Horizontal / Webcam Laptop 16:9 -> 1280x720) preserves exact 16:9 aspect ratio
+  const landscape16x9 = computeProportionalCheckOutDimensions(1280, 720, 1080);
+  assert.equal(landscape16x9.orientation, 'landscape');
+  assert.equal(landscape16x9.width, 1080);
+  assert.equal(landscape16x9.height, 608);
+
+  // 4. Watermark font sizes scale proportionally to `canvas.width`
+  const typoPortrait = computeCheckOutWatermarkTypography(portrait9x16.width);
+  const typoLandscape = computeCheckOutWatermarkTypography(landscape16x9.width);
+  assert.ok(typoLandscape.headerFontPx > typoPortrait.headerFontPx);
+  assert.ok(typoLandscape.nameFontPx > typoPortrait.nameFontPx);
+  assert.ok(typoLandscape.addressFontPx > typoPortrait.addressFontPx);
+  assert.ok(typoPortrait.headerFontPx >= 11);
+
+  // 5. Zero automatic email notifications on both cron endpoints
+  const checkoutReminderRes = await runReminderCheckout();
+  assert.equal(checkoutReminderRes.disabled, true);
+  assert.equal(checkoutReminderRes.notifiedCount, 0);
+
+  const overtimeReminderRes = await runReminderOvertime();
+  assert.equal(overtimeReminderRes.disabled, true);
+  assert.equal(overtimeReminderRes.notifiedCount, 0);
 });

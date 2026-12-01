@@ -147,6 +147,8 @@ export interface SupabasePersonnelRow {
   avatar_url?: string | null;
   supervisor_email?: string | null;
   status?: string | null;
+  outfit_type?: string | null;
+  gender?: string | null;
   break_status?: string | null;
 }
 
@@ -169,6 +171,7 @@ export interface AttendanceRecord {
   staffId: string;
   staffName: string;
   role: string;
+  divisionLabel?: string;
   branch: BranchType;
   date: string;
   mode: 'WFO' | 'WFE';
@@ -177,6 +180,8 @@ export interface AttendanceRecord {
   wfeTransitionTime?: string;
   checkInTime: string;
   checkOutTime: string;
+  checkInIsoTimestamp?: string | null;
+  clockOutIsoTimestamp?: string | null;
   regularHours?: number;
   lateMinutes: number;
   overtimeHours: number;
@@ -192,7 +197,10 @@ export interface AttendanceRecord {
   locationWatermark: string;
   mapsUri?: string;
   photoDataUrl?: string; // Foto Timestamp Check-In
-  checkOutPhotoUrl?: string; // Foto Timestamp Check-Out
+  checkOutPhotoUrl?: string; // Foto Timestamp Check-Out (`check_out_photo_url`)
+  check_out_lat?: number | null;
+  check_out_lng?: number | null;
+  check_out_location_address?: string | null;
   leaveAttachmentUrl?: string; // Foto Bukti Izin (Screenshot WA / Surat Dokter / Bukti Event)
   leaveRequestType?: LeaveRequestTypeCode;
   leaveApprovalStatus?: LeaveRequestApprovalStatus;
@@ -202,18 +210,18 @@ export interface AttendanceRecord {
 }
 
 export interface PcEventRow {
-  id: string;
+  id: string | number;
   event_name: string;
   created_by: string;
-  authorized_personnel: string[]; // JSONB array of emails
+  authorized_personnel: string[]; // JSONB array of emails / names
   is_completed: boolean;
   approved_budget?: number; // int8 column in pc_events
   created_at?: string;
 }
 
 export interface PcTransactionRow {
-  id: string;
-  event_id: string;
+  id: string | number;
+  event_id: string | number;
   submitted_by: string;
   merchant: string;
   receipt_date: string;
@@ -404,7 +412,6 @@ export interface VehicleBookingRow {
   end_time: string; // timestamptz
   purpose: string;
   destination_name?: string | null;
-  destination_maps_url?: string | null;
   approval_status?: VehicleBookingApprovalStatus | string | null;
   approved_by?: string | null;
   admin_override_note?: string | null;
@@ -431,7 +438,6 @@ export interface CalendarEventItem {
   end_time?: string; // timestamptz ISO string
   purpose?: string;
   destination_name?: string | null;
-  destination_maps_url?: string | null;
   approval_status?: VehicleBookingApprovalStatus;
   approved_by?: string | null;
   admin_override_note?: string | null;
@@ -4316,20 +4322,38 @@ export function mapSupabasePersonnelToStaffRecord(
     initials: computeInitialsFromName(cleanName),
     avatar_url: cleanPhotoUrl,
     photoUrl: cleanPhotoUrl || undefined,
-    avatar3DConfig: meta.avatar3DConfig
-      ? {
-          gender: meta.avatar3DConfig.gender,
-          shirtColor: meta.avatar3DConfig.shirtColor || meta.avatarColor || '#00B4D8',
-          hairStyle: meta.avatar3DConfig.hairStyle || 'short',
-          hairColor: meta.avatar3DConfig.hairColor || '#1e293b',
-          useHijab: Boolean(meta.avatar3DConfig.useHijab),
-          hijabColor: meta.avatar3DConfig.hijabColor || '#0277BD',
-          outfitType: sanitizeAvatarOutfitForUser(
-            meta.avatar3DConfig.outfitType,
-            { name: cleanName, email: cleanEmail, staffId: idStr }
-          ),
-        }
-      : undefined,
+    avatar3DConfig:
+      meta.avatar3DConfig || row.outfit_type || row.gender
+        ? (() => {
+            const rawGender = (row.gender || '').trim().toLowerCase();
+            const resolvedGender: AvatarGender | undefined =
+              rawGender === 'female' || rawGender === 'male'
+                ? (rawGender as AvatarGender)
+                : meta.avatar3DConfig?.gender;
+            const sanitizedOutfit = sanitizeAvatarOutfitForUser(
+              row.outfit_type || meta.avatar3DConfig?.outfitType,
+              { name: cleanName, email: cleanEmail, staffId: idStr }
+            );
+            const fallbackShirt =
+              sanitizedOutfit === 'polkadot_purple'
+                ? '#7C3AED'
+                : meta.avatar3DConfig?.shirtColor ||
+                  meta.avatarColor ||
+                  '#00B4D8';
+            return {
+              gender: resolvedGender,
+              shirtColor: fallbackShirt,
+              hairStyle: meta.avatar3DConfig?.hairStyle || 'short',
+              hairColor: meta.avatar3DConfig?.hairColor || '#1e293b',
+              useHijab:
+                resolvedGender === 'male'
+                  ? false
+                  : Boolean(meta.avatar3DConfig?.useHijab),
+              hijabColor: meta.avatar3DConfig?.hijabColor || '#0277BD',
+              outfitType: sanitizedOutfit,
+            };
+          })()
+        : undefined,
     allowedAttendanceViewerIds: meta.allowedAttendanceViewerIds,
     prevAuthPassword: meta.prevAuthPassword,
     breakStatus: resolveIndividualBreakStatus({
@@ -4380,20 +4404,24 @@ export function mapSupabasePersonnelListToStaffList(
 
 export interface SupabaseAttendanceRow {
   id?: string | number;
+  created_at?: string | null;
   email?: string | null;
   mode?: string | null;
-  break_status?: string | null;
   check_in_time?: string | null;
   clock_out_time?: string | null;
-  check_out_time?: string | null;
   photo_url?: string | null;
+  location?: string | null;
   task_description?: string | null;
-  notes?: string | null;
   latitude?: number | null;
   longitude?: number | null;
   location_address?: string | null;
   is_overtime?: boolean | null;
-  created_at?: string | null;
+  notes?: string | null;
+  break_status?: string | null;
+  check_out_photo_url?: string | null;
+  check_out_lat?: number | null;
+  check_out_lng?: number | null;
+  check_out_location_address?: string | null;
 }
 
 /** Local (device timezone) `YYYY-MM-DD` key for a real `Date`. */
@@ -4484,6 +4512,167 @@ export function formatJakartaTimeHHMM(date: Date = new Date()): string {
 
 export const LEGAL_COMPANY_ENTITY_NAME = 'PT HAMPARAN IDEA UTAMA';
 
+/**
+ * Formats a Date into an explicit Asia/Jakarta WIB ISO-8601 timestamp (`YYYY-MM-DDTHH:mm:ss+07:00`).
+ */
+export function formatJakartaIsoTimestamp(date: Date = new Date()): string {
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Jakarta',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+    const yy = parts.find((p) => p.type === 'year')?.value;
+    const mm = parts.find((p) => p.type === 'month')?.value;
+    const dd = parts.find((p) => p.type === 'day')?.value;
+    const hhRaw = parts.find((p) => p.type === 'hour')?.value || '00';
+    const hh = hhRaw === '24' ? '00' : hhRaw.padStart(2, '0');
+    const min = (parts.find((p) => p.type === 'minute')?.value || '00').padStart(2, '0');
+    const sec = (parts.find((p) => p.type === 'second')?.value || '00').padStart(2, '0');
+    if (yy && mm && dd) {
+      return `${yy}-${mm}-${dd}T${hh}:${min}:${sec}+07:00`;
+    }
+  } catch {
+    // Fallback to standard ISO string
+  }
+  return date.toISOString();
+}
+
+/**
+ * Formats an ISO timestamp or `HH:mm` string into WIB `HH:mm:ss WIB` (or `HH:mm WIB`).
+ */
+export function formatJakartaTimeWithSecondsLabel(
+  rawIso?: string | null,
+  fallbackHHMM?: string | null
+): string {
+  if (rawIso && rawIso.trim()) {
+    const trimmed = rawIso.trim();
+    if (/^\d{2}:\d{2}(:\d{2})?$/.test(trimmed)) {
+      return `${trimmed} WIB`;
+    }
+    const parsed = new Date(trimmed);
+    if (!Number.isNaN(parsed.getTime())) {
+      try {
+        const parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Jakarta',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false,
+        }).formatToParts(parsed);
+        const hhRaw = parts.find((p) => p.type === 'hour')?.value || '00';
+        const hh = hhRaw === '24' ? '00' : hhRaw.padStart(2, '0');
+        const min = (parts.find((p) => p.type === 'minute')?.value || '00').padStart(2, '0');
+        const sec = (parts.find((p) => p.type === 'second')?.value || '00').padStart(2, '0');
+        return `${hh}:${min}:${sec} WIB`;
+      } catch {
+        // Ignore and use fallback
+      }
+    }
+  }
+  if (fallbackHHMM && fallbackHHMM.trim() && fallbackHHMM !== '-') {
+    return `${fallbackHHMM.trim()} WIB`;
+  }
+  return '-';
+}
+
+/**
+ * Builds a Google Maps verification URL from GPS coordinates `(lat, lng)` or fallback address.
+ */
+export function buildGoogleMapsCoordinateUrl(
+  lat?: number | null,
+  lng?: number | null,
+  fallbackAddress?: string | null
+): string {
+  if (
+    typeof lat === 'number' &&
+    typeof lng === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lng)
+  ) {
+    return `https://www.google.com/maps?q=${lat.toFixed(6)},${lng.toFixed(6)}`;
+  }
+  const cleanAddr = (fallbackAddress || '').trim();
+  if (cleanAddr && cleanAddr !== '-' && cleanAddr !== 'Work From Event (WFE)') {
+    return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(cleanAddr)}`;
+  }
+  return '';
+}
+
+/**
+ * Computes Haversine distance in meters between two GPS coordinate pairs.
+ */
+export function calculateGpsDistanceMeters(
+  lat1?: number | null,
+  lng1?: number | null,
+  lat2?: number | null,
+  lng2?: number | null
+): number | null {
+  if (
+    typeof lat1 !== 'number' ||
+    typeof lng1 !== 'number' ||
+    typeof lat2 !== 'number' ||
+    typeof lng2 !== 'number' ||
+    !Number.isFinite(lat1) ||
+    !Number.isFinite(lng1) ||
+    !Number.isFinite(lat2) ||
+    !Number.isFinite(lng2)
+  ) {
+    return null;
+  }
+  const R = 6371000;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(lat1)) *
+      Math.cos(toRad(lat2)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(R * c);
+}
+
+export function encodeCheckOutPhotoUrlWithAddressFallback(
+  photoUrl: string,
+  checkOutAddress?: string | null
+): string {
+  const base = (photoUrl || '').split('#')[0].trim();
+  const cleanAddr = (checkOutAddress || '').trim();
+  if (!base || !cleanAddr) return base;
+  return `${base}#out_addr=${encodeURIComponent(cleanAddr)}`;
+}
+
+export function decodeCheckOutPhotoUrlAndAddressFallback(
+  rawUrl?: string | null
+): {
+  cleanPhotoUrl?: string;
+  fallbackAddress?: string;
+} {
+  if (!rawUrl || !rawUrl.trim()) return {};
+  const [base, hashPart] = rawUrl.split('#');
+  const cleanPhotoUrl = base.trim() || undefined;
+  let fallbackAddress: string | undefined;
+  if (hashPart) {
+    try {
+      const params = new URLSearchParams(hashPart);
+      const val = params.get('out_addr');
+      if (val && val.trim()) {
+        fallbackAddress = val.trim();
+      }
+    } catch {
+      // Ignore malformed hash
+    }
+  }
+  return { cleanPhotoUrl, fallbackAddress };
+}
+
 export function encodeAttendancePhotoUrlPair(
   checkInPhotoUrl?: string | null,
   checkOutPhotoUrl?: string | null
@@ -4528,7 +4717,7 @@ export function mapSupabaseAttendanceRowToRecord(
   const email = (row.email || '').trim().toLowerCase();
   const member = staffList.find((s) => (s.email || '').trim().toLowerCase() === email);
   const checkInDate = row.check_in_time ? new Date(row.check_in_time) : null;
-  const rawClockOut = row.clock_out_time || row.check_out_time || null;
+  const rawClockOut = row.clock_out_time || null;
   const clockOutDate = rawClockOut ? new Date(rawClockOut) : null;
   const validCheckIn = checkInDate && !Number.isNaN(checkInDate.getTime()) ? checkInDate : null;
   const validClockOut = clockOutDate && !Number.isNaN(clockOutDate.getTime()) ? clockOutDate : null;
@@ -4553,12 +4742,28 @@ export function mapSupabaseAttendanceRowToRecord(
     (row.location_address || '').trim() ||
     (mode === 'WFO' ? defaultOfficeAddress : 'Work From Event (WFE)');
   const decodedPhotos = decodeAttendancePhotoUrlPair(row.photo_url);
+  const decodedOutPhoto = decodeCheckOutPhotoUrlAndAddressFallback(
+    row.check_out_photo_url
+  );
+  const directCheckOutPhoto = decodedOutPhoto.cleanPhotoUrl;
+  const resolvedCheckOutAddress =
+    (row.check_out_location_address || '').trim() ||
+    decodedOutPhoto.fallbackAddress ||
+    (row.check_out_lat !== undefined &&
+    row.check_out_lat !== null &&
+    row.check_out_lng !== undefined &&
+    row.check_out_lng !== null
+      ? `Titik Koordinat GPS (${Number(row.check_out_lat).toFixed(6)}, ${Number(
+          row.check_out_lng
+        ).toFixed(6)})`
+      : null);
 
   return {
     id: row.id !== undefined && row.id !== null ? String(row.id) : `att_${email}_${row.check_in_time}`,
     staffId: member?.staffId || email,
     staffName: member?.name || email,
     role: member?.role || '-',
+    divisionLabel: member?.divisionLabel || member?.division || '-',
     branch,
     email,
     date: recordDateKey,
@@ -4566,6 +4771,8 @@ export function mapSupabaseAttendanceRowToRecord(
     initialMode: mode,
     checkInTime: checkInHHMM,
     checkOutTime: clockOutHHMM,
+    checkInIsoTimestamp: row.check_in_time || null,
+    clockOutIsoTimestamp: rawClockOut,
     regularHours:
       validCheckIn && clockOutHHMM
         ? calculateRegularWorkingHours(checkInHHMM, clockOutHHMM, recordDateKey)
@@ -4583,8 +4790,16 @@ export function mapSupabaseAttendanceRowToRecord(
     location_address: resolvedLocationAddress,
     is_overtime: Boolean(row.is_overtime),
     locationWatermark: resolvedLocationAddress,
+    mapsUri: buildGoogleMapsCoordinateUrl(
+      row.latitude,
+      row.longitude,
+      resolvedLocationAddress
+    ),
     photoDataUrl: decodedPhotos.checkInPhotoUrl,
-    checkOutPhotoUrl: decodedPhotos.checkOutPhotoUrl,
+    checkOutPhotoUrl: directCheckOutPhoto || decodedPhotos.checkOutPhotoUrl,
+    check_out_lat: row.check_out_lat ?? null,
+    check_out_lng: row.check_out_lng ?? null,
+    check_out_location_address: resolvedCheckOutAddress,
     status: clockOutHHMM ? 'completed' : 'checked_in',
   };
 }
@@ -4605,7 +4820,7 @@ export function formatAttendanceCheckInHHMM(
 /**
  * Determines whether a row from the `attendance` table represents an active presence for today:
  * - Must have a non-null `check_in_time` belonging to today (in `Asia/Jakarta` WIB or local/UTC day).
- * - Must have `clock_out_time` (and `check_out_time`) equal to `NULL` / empty.
+ * - Must have `clock_out_time` equal to `NULL` / empty.
  */
 export function isAttendanceRowActiveForToday(
   row: SupabaseAttendanceRow | null | undefined,
@@ -4621,8 +4836,6 @@ export function isAttendanceRowActiveForToday(
   const rawClockOut =
     row.clock_out_time !== undefined && row.clock_out_time !== null
       ? String(row.clock_out_time).trim()
-      : row.check_out_time !== undefined && row.check_out_time !== null
-      ? String(row.check_out_time).trim()
       : '';
   if (rawClockOut !== '') return false;
 
@@ -4907,16 +5120,16 @@ export function getDayNightLightingConfig(
     phase: 'Night',
     label: 'Night / Overtime',
     timeRangeLabel: '19:00 - 05:00',
-    backgroundHex: '#070d19',
-    fogHex: '#070d19',
-    ambientLightHex: '#1e293b',
-    ambientIntensity: 0.55,
-    directionalLightHex: '#38bdf8',
-    directionalIntensity: 0.8,
-    directionalPosition: [-12, 18, -10],
-    hemiSkyHex: '#0284c7',
-    hemiGroundHex: '#0f172a',
-    hemiIntensity: 0.75,
+    backgroundHex: '#0b1324',
+    fogHex: '#0f172a',
+    ambientLightHex: '#e2e8f0',
+    ambientIntensity: 1.12,
+    directionalLightHex: '#bae6fd',
+    directionalIntensity: 1.2,
+    directionalPosition: [-10, 22, 12],
+    hemiSkyHex: '#e0f2fe',
+    hemiGroundHex: '#94a3b8',
+    hemiIntensity: 1.08,
     laptopScreenEmissiveIntensity: 1.2,
   };
 }
@@ -5872,71 +6085,164 @@ export function candidateIsDirectReportEmail(
   return false;
 }
 
-/**
- * Global Access Check for Petty Cash (`pc_events` & `pc_transactions`):
- * Returns true ONLY IF user's role strictly matches `dev`, `finance`, or `executive`.
- */
-export function hasGlobalPettyCashAccess(
-  user: { role?: string | null; email?: string | null; accessLevel?: string | null; division?: string | null } | null | undefined
-): boolean {
-  if (!user) return false;
-  return hasGlobalRoleAccess(user);
+function stripHonorificName(rawName: string): string {
+  return (rawName || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^(mas|mba|mbak|pak|bu|ibu|bapak|kak|bang)\s+/i, '')
+    .trim();
 }
 
 /**
- * Strict RBAC for `pc_events` visibility in 'Pilih Event' dropdown:
- * Returns true ONLY IF:
- * a) User role is `dev`, `finance`, or `executive` (Global Access).
- * b) OR, `user.email == event.created_by`.
- * c) OR, `user.email` exists in the `authorized_personnel` array.
+ * Full Access / Super Approver Check for Petty Cash (`pc_events` & `pc_transactions`):
+ * Mirrors Attendance Global Access:
+ * - Nugi Nugroho (`Digital` / `Dev` / `Superadmin` / `nuginugroho2005@gmail.com`)
+ * - Pak Rio (`Operational` / `M Rio Antoni`)
+ * - Ibu Hilda (`Executive` / `Founder & CEO` / `Hildasari Umami`)
+ * - Division / Role `Finance` (e.g. `Ita` / `Erlita`, `Novita (Finance)`)
+ */
+export function hasGlobalPettyCashAccess(
+  user:
+    | {
+        id?: string | number | null;
+        staffId?: string | null;
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        accessLevel?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false;
+  if (hasGlobalRoleAccess(user)) return true;
+
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+  const emailNorm = (user.email || '').trim().toLowerCase();
+  const nameNorm = stripHonorificName(user.name || '');
+  const idNorm = String(user.staffId || user.id || '').trim();
+
+  return (
+    roleNorm === 'operational' ||
+    roleNorm === 'operasional' ||
+    roleNorm.includes('finance') ||
+    divNorm === 'operational' ||
+    divNorm === 'operasional' ||
+    divNorm === 'finance' ||
+    divNorm === 'admin_finance' ||
+    divNorm.includes('finance') ||
+    divLabelNorm.includes('finance') ||
+    emailNorm.includes('hilda') ||
+    emailNorm.includes('erlita') ||
+    emailNorm.startsWith('ita@') ||
+    emailNorm.startsWith('rio@') ||
+    emailNorm.includes('rio.antoni') ||
+    nameNorm === 'hildasari umami' ||
+    nameNorm === 'm rio antoni' ||
+    nameNorm === 'rio antoni' ||
+    nameNorm === 'erlita' ||
+    nameNorm === 'ita' ||
+    idNorm === '1' ||
+    idNorm === 'exec_hildasari' ||
+    idNorm === 'exec_rio' ||
+    idNorm === 'fin_erlita' ||
+    idNorm === 'fin_novita' ||
+    idNorm === 'des_nugi'
+  );
+}
+
+/**
+ * Strict RBAC for `pc_events` visibility & input authorization:
+ * Returns true IF:
+ * a) User is a Super Approver (`hasGlobalPettyCashAccess`: Nugi, Pak Rio, Ibu Hilda, Finance/Ita).
+ * b) OR, `user.email` / `user.name` matches `event.created_by`.
+ * c) OR, `user.email` or `user.name` (with/without honorific like "Mas Ferdy" <-> "Ferdy") exists in `authorized_personnel` (`jsonb`).
+ * d) OR, a direct report of the user is authorized on the event.
  */
 export function canUserAccessPcEvent(
-  user: Pick<StaffMemberRecord, 'role' | 'email' | 'staffId' | 'name'> | null | undefined,
+  user:
+    | Pick<StaffMemberRecord, 'role' | 'email' | 'staffId' | 'name'>
+    | (Partial<StaffMemberRecord> & { role?: string; email?: string; name?: string })
+    | null
+    | undefined,
   event: EventBudgetRecord | PcEventRow,
   staffList: StaffMemberRecord[] = INITIAL_FUTARI_STAFF
 ): boolean {
   if (!user) return false;
 
-  // a) User role is dev, finance, or executive (Global Access)
+  // a) Super Approver / Full Access
   if (hasGlobalPettyCashAccess(user)) {
     return true;
   }
 
   const userEmail = (user.email || '').trim().toLowerCase();
-  const createdByEmail = (event.created_by || '').trim().toLowerCase();
+  const userNameNorm = stripHonorificName(user.name || '');
+  const createdByNorm = (event.created_by || '').trim().toLowerCase();
 
-  // b) OR, user email == created_by
-  if (userEmail && createdByEmail && userEmail === createdByEmail) {
-    return true;
-  }
-
-  // c) OR, user email exists in the authorized_personnel array
-  const authorizedArray = Array.isArray(event.authorized_personnel)
-    ? event.authorized_personnel
-    : [];
+  // b) Creator match
   if (
-    userEmail &&
-    authorizedArray.some(
-      (emailEntry) => String(emailEntry || '').trim().toLowerCase() === userEmail
-    )
+    createdByNorm &&
+    ((userEmail && createdByNorm === userEmail) ||
+      (userNameNorm && stripHonorificName(createdByNorm) === userNameNorm))
   ) {
     return true;
   }
 
-  // d) OR, any direct report of the user is in authorized_personnel or created_by
+  // c) Authorized personnel (`jsonb` array of emails or names)
+  const authorizedArray = Array.isArray(event.authorized_personnel)
+    ? event.authorized_personnel
+    : [];
+  if (
+    authorizedArray.some((entryRaw) => {
+      const cleanEntry = String(entryRaw || '').trim().toLowerCase();
+      if (!cleanEntry) return false;
+      if (userEmail && cleanEntry === userEmail) return true;
+      if (userEmail && cleanEntry.includes(`(${userEmail})`)) return true;
+      const entryNameNorm = stripHonorificName(
+        cleanEntry.replace(/\([^)]*\)/g, '')
+      );
+      if (
+        userNameNorm &&
+        entryNameNorm &&
+        (entryNameNorm === userNameNorm ||
+          (userNameNorm.length >= 4 && entryNameNorm.startsWith(`${userNameNorm} `)))
+      ) {
+        return true;
+      }
+      return false;
+    })
+  ) {
+    return true;
+  }
+
+  // d) Direct report match
   if (
     'staffId' in user &&
-    authorizedArray.some((authEmail) => {
-      const cleanAuth = String(authEmail || '').trim().toLowerCase();
-      return candidateIsDirectReportEmail(cleanAuth, user as StaffMemberRecord, staffList);
+    user.staffId &&
+    authorizedArray.some((authEntry) => {
+      const cleanAuth = String(authEntry || '').trim().toLowerCase();
+      return candidateIsDirectReportEmail(
+        cleanAuth,
+        user as StaffMemberRecord,
+        staffList
+      );
     })
   ) {
     return true;
   }
   if (
     'staffId' in user &&
-    createdByEmail &&
-    candidateIsDirectReportEmail(createdByEmail, user as StaffMemberRecord, staffList)
+    user.staffId &&
+    createdByNorm &&
+    candidateIsDirectReportEmail(
+      createdByNorm,
+      user as StaffMemberRecord,
+      staffList
+    )
   ) {
     return true;
   }
@@ -5986,9 +6292,14 @@ export function mapPcEventRowToEventBudgetRecord(
   );
 
   const matchedStaff = allEmails
-    .map((em) =>
-      staffList.find((s) => (s.email || '').trim().toLowerCase() === em)
-    )
+    .map((entry) => {
+      const entryNorm = stripHonorificName(entry);
+      return staffList.find(
+        (s) =>
+          (s.email || '').trim().toLowerCase() === entry ||
+          stripHonorificName(s.name) === entryNorm
+      );
+    })
     .filter((s): s is StaffMemberRecord => Boolean(s));
 
   const involvedStaffIds = matchedStaff.map((s) => s.staffId);
@@ -6200,7 +6511,6 @@ export function mapVehicleBookingRowToCalendarEvent(
     timeSlot: `${startHHMM} - ${endHHMM} WIB`,
     location: locationText,
     destination_name: row.destination_name || null,
-    destination_maps_url: row.destination_maps_url || null,
     approval_status: normalizedApprovalStatus,
     approved_by: row.approved_by || null,
     admin_override_note: row.admin_override_note || null,
@@ -6754,30 +7064,30 @@ export interface SmokingLoungeSpec {
   maxZ: number;
 }
 
-/** 2 rows × 5 columns = 10 standing slots (Jakarta HQ, south of the exit-door walkway). */
+/** 2 rows × 5 columns = 10 standing slots (Jakarta HQ, centered straight ahead of EXIT DOOR X = 4.2). */
 export const SMOKING_LOUNGE_JKT: SmokingLoungeSpec = {
-  walkZ: 10.55,
-  x0: 5.8,
+  walkZ: 11.25,
+  x0: 1.2,
   dx: 1.5,
-  rowsZ: [12.5, 14.1],
+  rowsZ: [12.6, 14.2],
   laneOffset: 0.75,
-  minX: 4.5,
-  maxX: 13.1,
-  minZ: 11.6,
-  maxZ: 15.4,
+  minX: -0.1,
+  maxX: 8.5,
+  minZ: 11.7,
+  maxZ: 15.5,
 };
 
-/** 2 rows × 5 columns = 10 standing slots (Gedung Jawa patio). */
+/** 2 rows × 5 columns = 10 standing slots (Gedung Jawa patio, centered straight ahead of EXIT DOOR X = 30.2, Z = 5.2). */
 export const SMOKING_LOUNGE_JAWA: SmokingLoungeSpec = {
-  walkZ: 9.75,
-  x0: 28.0,
+  walkZ: 6.65,
+  x0: 27.4,
   dx: 1.4,
-  rowsZ: [11.7, 13.3],
+  rowsZ: [8.0, 9.6],
   laneOffset: 0.7,
-  minX: 26.7,
-  maxX: 35.0,
-  minZ: 10.8,
-  maxZ: 14.6,
+  minX: 26.1,
+  maxX: 34.3,
+  minZ: 7.1,
+  maxZ: 10.9,
 };
 
 export const SMOKING_SLOT_CAPACITY = 10;
@@ -6817,6 +7127,46 @@ export function rankBreakSlots(ids: string[]): Map<string, number> {
   const ranks = new Map<string, number>();
   sorted.forEach((id, i) => ranks.set(id, i));
   return ranks;
+}
+
+/**
+ * Computes a deterministic, non-overlapping circular arc slot around an active coworker's desk
+ * `(hostX, hostZ)` so multiple visitors conversing with the same coworker never stack on one spot.
+ */
+export function computeCircularVisitSlotOffset(
+  visitorRank: number,
+  hostX: number,
+  hostZ: number,
+  isBandung: boolean
+): { x: number; z: number } {
+  const arcAngles = [
+    -1.25,
+    1.25,
+    -0.62,
+    0.62,
+    -1.9,
+    1.9,
+    0.0,
+    Math.PI,
+  ];
+  const idx = Math.max(0, Math.floor(visitorRank));
+  const ringIdx = Math.floor(idx / arcAngles.length);
+  const angle = arcAngles[idx % arcAngles.length];
+  const radius = 0.82 + ringIdx * 0.52;
+
+  const rawX = hostX + Math.sin(angle) * radius;
+  const rawZ = hostZ + Math.cos(angle) * radius;
+
+  if (isBandung) {
+    return {
+      x: Math.max(23.0, Math.min(33.0, rawX)),
+      z: Math.max(-4.5, Math.min(4.3, rawZ)),
+    };
+  }
+  return {
+    x: Math.max(-11.3, Math.min(11.3, rawX)),
+    z: Math.max(-8.7, Math.min(8.7, rawZ)),
+  };
 }
 
 // ============================================================================
@@ -7737,9 +8087,6 @@ export function buildVehicleBookingWhatsAppUrl(
     `Keperluan: ${booking.purpose || booking.title || '-'}`,
     `Tujuan: ${destStr}`,
   ];
-  if (booking.destination_maps_url) {
-    lines.push(`Maps: ${booking.destination_maps_url}`);
-  }
   if (booking.admin_override_note) {
     lines.push(
       `Catatan Penyesuaian (${booking.last_modified_by || 'Fleet Approver'}): _${

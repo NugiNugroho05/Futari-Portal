@@ -174,6 +174,9 @@ import {
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
   encodeAttendancePhotoUrlPair,
+  formatJakartaIsoTimestamp,
+  encodeCheckOutPhotoUrlWithAddressFallback,
+  buildGoogleMapsCoordinateUrl,
   SupabaseLeaveRequestRow,
   LeaveRequestTypeCode,
   VehicleConditionStatus,
@@ -182,6 +185,7 @@ import {
   encodeLeaveAttachmentUrlWithMeta,
   canApproveLeave,
   isVehicleApprover,
+  sanitizeAvatarOutfitForUser,
   BreakModeType,
   normalizeBreakMode,
   formatBreakModeLabel,
@@ -195,10 +199,21 @@ import {
   exportMonthlyAttendanceReportPDF,
   exportMonthlyAttendanceReportExcel,
   exportPettyCashExcelWithImages,
+  exportPettyCashReportPDF,
   createGoogleCalendarEvent,
 } from './services/workspaceApi';
+import {
+  PettyCashTab,
+  SubmitPettyCashExpenseInput,
+  UpdatePettyCashExpenseInput,
+} from './components/PettyCashTab';
 import { VirtualOffice3D } from './components/VirtualOffice3D';
 import { PhotoWatermarkModal } from './components/PhotoWatermarkModal';
+import {
+  PhotoCheckOutModal,
+  CheckOutCapturePayload,
+} from './components/PhotoCheckOutModal';
+import { AttendanceAuditDetailModal } from './components/AttendanceAuditDetailModal';
 import { AttendanceReportViewerModal } from './components/AttendanceReportViewerModal';
 import { LeaveCalendarTab } from './components/LeaveCalendarTab';
 import { ProfileTab } from './components/ProfileTab';
@@ -491,7 +506,6 @@ export default function App() {
   } | null>(null);
   const checkInFileInputRef = useRef<HTMLInputElement | null>(null);
   const checkInUploadInputRef = useRef<HTMLInputElement | null>(null);
-  const receiptFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Petty Cash Master-Detail (`pc_events` & `pc_transactions`) State with `authorized_personnel` emails & strict RBAC
   const [eventsList, setEventsList] = useState<EventBudgetRecord[]>(
@@ -509,23 +523,6 @@ export default function App() {
   const [budgetModalError, setBudgetModalError] = useState<string>('');
   const [isSubmittingPcEvent, setIsSubmittingPcEvent] = useState<boolean>(false);
   const [isCompletingPcEvent, setIsCompletingPcEvent] = useState<boolean>(false);
-
-  // Scan Struk / Input Transaksi Form Fields (`pc_transactions`)
-  const [expenseEventNameInput, setExpenseEventNameInput] = useState<string>('');
-  const [expenseInvolvedStaffIds, setExpenseInvolvedStaffIds] = useState<string[]>([]);
-  const [expenseMerchant, setExpenseMerchant] = useState<string>('');
-  const [expenseDate, setExpenseDate] = useState<string>(() =>
-    new Date().toISOString().slice(0, 10)
-  );
-  const [expenseAmount, setExpenseAmount] = useState<string>('');
-  const [expenseCategory, setExpenseCategory] = useState<string>(
-    'Consumption & Crew Meals'
-  );
-  const [expenseReceiptFile, setExpenseReceiptFile] = useState<File | null>(null);
-  const [expenseReceiptLabel, setExpenseReceiptLabel] = useState<string>('');
-  const [expenseReceiptDataUrl, setExpenseReceiptDataUrl] = useState<string>('');
-  const [expenseFormError, setExpenseFormError] = useState<string>('');
-  const [isScanningOcr, setIsScanningOcr] = useState<boolean>(false);
   const [isSubmittingPcTransaction, setIsSubmittingPcTransaction] =
     useState<boolean>(false);
 
@@ -576,8 +573,10 @@ export default function App() {
   const [walkInStaffId, setWalkInStaffId] = useState<string | null>(null);
   const [walkOutStaffId, setWalkOutStaffId] = useState<string | null>(null);
 
-  // Structured PDF Report Viewer Modal State
+  // Structured PDF Report Viewer Modal & Attendance Verification Audit Modal State
   const [isReportViewerOpen, setIsReportViewerOpen] = useState<boolean>(false);
+  const [selectedAttendanceAuditLog, setSelectedAttendanceAuditLog] =
+    useState<AttendanceRecord | null>(null);
 
   // Modern Floating Toast Notification System
   interface ToastNotificationItem {
@@ -666,8 +665,9 @@ export default function App() {
       const { data: eventRows, error: eventErr } = await supabase
         .from('pc_events')
         .select(
-          'id, event_name, created_by, authorized_personnel, is_completed, approved_budget'
-        );
+          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget'
+        )
+        .order('created_at', { ascending: false });
 
       let mappedEvents: EventBudgetRecord[] = [];
       if (!eventErr && Array.isArray(eventRows)) {
@@ -684,8 +684,9 @@ export default function App() {
       const { data: txRows, error: txErr } = await supabase
         .from('pc_transactions')
         .select(
-          'id, event_id, submitted_by, merchant, receipt_date, category, amount, receipt_url'
-        );
+          'id, created_at, event_id, submitted_by, merchant, receipt_date, category, amount, receipt_url'
+        )
+        .order('created_at', { ascending: false });
 
       if (!txErr && Array.isArray(txRows)) {
         const mappedTxs = (txRows as PcTransactionRow[]).map((row) => {
@@ -1105,6 +1106,31 @@ export default function App() {
     };
   }, [staffList]);
 
+  // Realtime subscription to `pc_events` and `pc_transactions` in Supabase for live Petty Cash sync
+  useEffect(() => {
+    const pettyCashChannel = supabase
+      .channel('portal-petty-cash-realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pc_events' },
+        () => {
+          fetchPettyCashMasterDetailFromSupabase();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'pc_transactions' },
+        () => {
+          fetchPettyCashMasterDetailFromSupabase();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(pettyCashChannel);
+    };
+  }, [staffList]);
+
   // Realtime subscription to `personnel` table in Supabase so break_status & avatar changes sync live across all connected users
   useEffect(() => {
     const personnelChannel = supabase
@@ -1226,8 +1252,6 @@ export default function App() {
         ? allowedEvents.find((e) => e.eventId === selectedEventId)!
         : allowedEvents[0];
       setSelectedEventId(nextEvent.eventId);
-      setExpenseEventNameInput(nextEvent.event_name || nextEvent.eventName);
-      setExpenseInvolvedStaffIds(nextEvent.involvedStaffIds);
     } else {
       setSelectedEventId('');
     }
@@ -1807,7 +1831,7 @@ export default function App() {
       try {
         const { data: allRows, error: dirError } = await supabase
           .from('personnel')
-          .select('id, created_at, name, email, role, division, avatar_url, supervisor_email, status')
+          .select('*')
           .order('created_at', { ascending: true });
 
         if (!dirError && Array.isArray(allRows) && isMounted) {
@@ -2363,7 +2387,7 @@ export default function App() {
           avatar_url: encodedMetaAvatarUrl,
         },
       ])
-      .select('id, created_at, name, email, role, division, avatar_url, supervisor_email, status')
+      .select('*')
       .single();
 
     if (insertError) {
@@ -2443,9 +2467,19 @@ export default function App() {
         currentUser.allowedAttendanceViewerIds,
     };
 
+    const resolvedCfg = mergedMeta.avatar3DConfig;
     const dbUpdates: Record<string, any> = {
       avatar_url: encodePersonnelAvatarUrlWithMetadata(basePhotoUrl, mergedMeta),
     };
+    if (resolvedCfg?.outfitType) {
+      dbUpdates.outfit_type = sanitizeAvatarOutfitForUser(
+        resolvedCfg.outfitType,
+        updatedTarget
+      );
+    }
+    if (resolvedCfg?.gender) {
+      dbUpdates.gender = resolvedCfg.gender;
+    }
     if (updates.name !== undefined && updates.name.trim()) {
       dbUpdates.name = updates.name.trim();
     }
@@ -2481,7 +2515,7 @@ export default function App() {
       .from('personnel')
       .update(dbUpdates)
       .ilike('email', targetEmail)
-      .select('id, created_at, name, email, role, division, avatar_url, supervisor_email, status');
+      .select('*');
 
     if (updateError) {
       throw new Error(
@@ -2652,9 +2686,21 @@ export default function App() {
       division?: string;
       supervisor_email?: string | null;
       avatar_url?: string | null;
+      outfit_type?: string;
+      gender?: string;
     } = {
       avatar_url: encodePersonnelAvatarUrlWithMetadata(basePhotoUrl, mergedMeta),
     };
+
+    if (mergedMeta.avatar3DConfig?.outfitType) {
+      updatePayload.outfit_type = sanitizeAvatarOutfitForUser(
+        mergedMeta.avatar3DConfig.outfitType,
+        target || targetBefore
+      );
+    }
+    if (mergedMeta.avatar3DConfig?.gender) {
+      updatePayload.gender = mergedMeta.avatar3DConfig.gender;
+    }
 
     if (updates.name !== undefined) updatePayload.name = updates.name.trim();
     if (updates.email !== undefined) updatePayload.email = updates.email.trim().toLowerCase();
@@ -2701,9 +2747,7 @@ export default function App() {
       updateQuery = updateQuery.ilike('email', targetEmail);
     }
 
-    const { data: updatedRows, error: updateError } = await updateQuery.select(
-      'id, created_at, name, email, role, division, avatar_url, supervisor_email, status'
-    );
+    const { data: updatedRows, error: updateError } = await updateQuery.select('*');
     if (updateError) {
       console.error('Failed to update personnel in Supabase:', updateError);
       throw new Error(updateError.message || 'Gagal menyimpan data user ke Supabase.');
@@ -3398,7 +3442,7 @@ export default function App() {
     });
   };
 
-  // Trigger Clock-Out: automatically captures real-time system timestamp (new Date()) and opens Mandatory "Deskripsi Pekerjaan Hari Ini" modal
+  // Trigger Clock-Out: captures real-time system timestamp (new Date()) and opens Mandatory Photo Selfie + GPS + Deskripsi Pekerjaan modal
   const handleEvaluateClockOutRule = () => {
     const exactClockOutTime = formatJakartaTimeHHMM(new Date());
     setCheckOutInputTime(exactClockOutTime);
@@ -3407,12 +3451,20 @@ export default function App() {
     setOvertimeNoteError('');
     setClockOutPhotoFile(null);
     setClockOutPhotoPreviewUrl('');
+    setIsPhotoModalOpen(false);
     setIsOvertimeModalOpen(true);
   };
 
-  const handleSaveMandatoryOvertimeNote = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = overtimeNoteInput.trim();
+  const handleConfirmClockOutCapture = async (
+    payload: CheckOutCapturePayload
+  ) => {
+    const trimmed = payload.taskDescription.trim();
+    if (!payload.file && !payload.photoDataUrl) {
+      setOvertimeNoteError(
+        'Wajib mengambil foto selfie Check-Out + GPS terlebih dahulu.'
+      );
+      return;
+    }
     if (trimmed.length < 5) {
       setOvertimeNoteError(
         'Wajib diisi! Anda tidak dapat Clock-Out tanpa mengisi Deskripsi Pekerjaan Hari Ini (minimal 5 karakter).'
@@ -3422,7 +3474,14 @@ export default function App() {
 
     setIsSubmittingClockOut(true);
     try {
-      const now = new Date();
+      const parsedCapturedMoment = payload.capturedAtIso
+        ? new Date(payload.capturedAtIso)
+        : null;
+      const now =
+        parsedCapturedMoment && !Number.isNaN(parsedCapturedMoment.getTime())
+          ? parsedCapturedMoment
+          : new Date();
+      const isoClockOutWib = formatJakartaIsoTimestamp(now);
       const exactClockOutTime = formatJakartaTimeHHMM(now);
       const exactDate = toJakartaDateKey(now);
       setCheckOutInputTime(exactClockOutTime);
@@ -3459,48 +3518,120 @@ export default function App() {
         capturedPhotoUrl ||
         undefined;
 
-      // Upload optional Check-Out Timestamp Selfie if provided
-      let uploadedCheckOutPhotoUrl: string | undefined;
-      if (clockOutPhotoFile) {
-        const rawExt = clockOutPhotoFile.name?.split('.').pop()?.toLowerCase();
-        const ext = rawExt && /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'jpg';
-        const outFileName = `${userEmail || 'staff'}-out-${now.getTime()}.${ext}`;
-        const { error: outUpErr } = await supabase.storage
-          .from('attendance_photos')
-          .upload(outFileName, clockOutPhotoFile, {
-            cacheControl: '3600',
-            upsert: true,
-            contentType: clockOutPhotoFile.type || 'image/jpeg',
-          });
-        if (!outUpErr) {
-          const { data: pubOut } = supabase.storage
-            .from('attendance_photos')
-            .getPublicUrl(outFileName);
-          uploadedCheckOutPhotoUrl = pubOut?.publicUrl || clockOutPhotoPreviewUrl || undefined;
-        } else {
-          // Fallback to portal-attachments bucket or local object URL preview
-          const { error: portalUpErr } = await supabase.storage
-            .from('portal-attachments')
-            .upload(`leave-attachments/${outFileName}`, clockOutPhotoFile, {
-              cacheControl: '3600',
-              upsert: true,
-              contentType: clockOutPhotoFile.type || 'image/jpeg',
-            });
-          if (!portalUpErr) {
-            const { data: pubPortal } = supabase.storage
-              .from('portal-attachments')
-              .getPublicUrl(`leave-attachments/${outFileName}`);
-            uploadedCheckOutPhotoUrl = pubPortal?.publicUrl || clockOutPhotoPreviewUrl || undefined;
-          } else {
-            uploadedCheckOutPhotoUrl = clockOutPhotoPreviewUrl || undefined;
-          }
+      // Prepare binary file from either captured File or watermarked dataURL
+      let uploadBlob: Blob | File | null = payload.file;
+      if (!uploadBlob && payload.photoDataUrl.startsWith('data:')) {
+        try {
+          const fetched = await fetch(payload.photoDataUrl);
+          uploadBlob = await fetched.blob();
+        } catch {
+          uploadBlob = null;
         }
       }
 
-      const encodedPhotoUrlForDb = encodeAttendancePhotoUrlPair(
-        baseCheckInPhotoUrl,
-        uploadedCheckOutPhotoUrl
-      );
+      // Upload mandatory watermarked Check-Out Selfie + GPS strictly to production Supabase Storage bucket `attendance_photos`
+      if (!uploadBlob) {
+        throw new Error(
+          'File foto selfie Check-Out tidak valid. Silakan ambil ulang foto.'
+        );
+      }
+
+      const rawExt =
+        payload.file?.name?.split('.').pop()?.toLowerCase() || 'jpg';
+      const ext = /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'jpg';
+      const outFileName = `${userEmail || 'staff'}-out-${now.getTime()}.${ext}`;
+      const contentType =
+        (uploadBlob instanceof File ? uploadBlob.type : '') || 'image/jpeg';
+
+      const { error: outUpErr } = await supabase.storage
+        .from('attendance_photos')
+        .upload(outFileName, uploadBlob, {
+          cacheControl: '3600',
+          upsert: true,
+          contentType,
+        });
+
+      if (outUpErr) {
+        throw new Error(
+          `Gagal mengunggah foto Check-Out ke Supabase Storage (attendance_photos): ${outUpErr.message}`
+        );
+      }
+
+      const { data: pubOut } = supabase.storage
+        .from('attendance_photos')
+        .getPublicUrl(outFileName);
+
+      const uploadedCheckOutPhotoUrl =
+        pubOut?.publicUrl || payload.photoDataUrl;
+
+      const resolvedCheckOutLat =
+        typeof payload.latitude === 'number' && Number.isFinite(payload.latitude)
+          ? payload.latitude
+          : null;
+      const resolvedCheckOutLng =
+        typeof payload.longitude === 'number' &&
+        Number.isFinite(payload.longitude)
+          ? payload.longitude
+          : null;
+      const resolvedCheckOutAddress =
+        (payload.locationAddress || '').trim() ||
+        (resolvedCheckOutLat !== null && resolvedCheckOutLng !== null
+          ? `Titik Koordinat GPS (${resolvedCheckOutLat.toFixed(
+              6
+            )}, ${resolvedCheckOutLng.toFixed(6)})`
+          : null);
+
+      // Update today's active row in `public.attendance` with complete Clock-Out verification columns:
+      // `clock_out_time`, `task_description`, `check_out_photo_url`, `check_out_lat`, `check_out_lng`, `check_out_location_address`, `is_overtime`
+      if (userEmail) {
+        const checkOutUpdatePayload = {
+          clock_out_time: isoClockOutWib,
+          task_description: trimmed,
+          check_out_photo_url: uploadedCheckOutPhotoUrl,
+          check_out_lat: resolvedCheckOutLat,
+          check_out_lng: resolvedCheckOutLng,
+          check_out_location_address: resolvedCheckOutAddress,
+          is_overtime: Boolean(overtimeCalc.isOvertime),
+        };
+
+        const { error: updErr } = await supabase
+          .from('attendance')
+          .update(checkOutUpdatePayload)
+          .ilike('email', userEmail)
+          .is('clock_out_time', null);
+
+        if (updErr) {
+          const errMsg = `${updErr.message || ''} ${updErr.details || ''}`;
+          if (/check_out_location_address/i.test(errMsg)) {
+            // Resilient fallback if `check_out_location_address` column migration is still pending
+            const fallbackPhotoUrl = encodeCheckOutPhotoUrlWithAddressFallback(
+              uploadedCheckOutPhotoUrl,
+              resolvedCheckOutAddress
+            );
+            const { error: retryErr } = await supabase
+              .from('attendance')
+              .update({
+                clock_out_time: isoClockOutWib,
+                task_description: trimmed,
+                check_out_photo_url: fallbackPhotoUrl,
+                check_out_lat: resolvedCheckOutLat,
+                check_out_lng: resolvedCheckOutLng,
+                is_overtime: Boolean(overtimeCalc.isOvertime),
+              })
+              .ilike('email', userEmail)
+              .is('clock_out_time', null);
+            if (retryErr) {
+              throw new Error(
+                `Gagal menyimpan data Check-Out ke tabel attendance: ${retryErr.message}`
+              );
+            }
+          } else {
+            throw new Error(
+              `Gagal menyimpan data Check-Out ke tabel attendance: ${updErr.message}`
+            );
+          }
+        }
+      }
 
       const newLog: AttendanceRecord = {
         id:
@@ -3510,6 +3641,7 @@ export default function App() {
         staffId: currentUser.staffId,
         staffName: currentUser.name,
         role: currentUser.role,
+        divisionLabel: currentUser.divisionLabel || currentUser.division,
         branch: currentUser.branch,
         email: userEmail,
         date: activeCurrentUserCheckIn?.date || exactDate,
@@ -3519,17 +3651,32 @@ export default function App() {
         wfeTransitionTime: activeCurrentUserCheckIn?.wfeTransitionTime,
         checkInTime: effectiveCheckIn,
         checkOutTime: exactClockOutTime,
+        checkInIsoTimestamp: activeCurrentUserCheckIn?.checkInIsoTimestamp || null,
+        clockOutIsoTimestamp: isoClockOutWib,
         regularHours: regHours,
         lateMinutes: lateMins,
         overtimeHours: overtimeCalc.overtimeHours,
         overtimePay: overtimeCalc.overtimePay,
-        overtimeNote: trimmed, // Mandatory Daily Description strictly attached
+        overtimeNote: trimmed,
         task_description: trimmed,
+        latitude: activeCurrentUserCheckIn?.latitude ?? null,
+        longitude: activeCurrentUserCheckIn?.longitude ?? null,
+        location_address:
+          activeCurrentUserCheckIn?.location_address ||
+          activeCurrentUserCheckIn?.locationWatermark ||
+          capturedWatermark,
+        is_overtime: Boolean(overtimeCalc.isOvertime),
         locationWatermark:
-          activeCurrentUserCheckIn?.locationWatermark || capturedWatermark,
-        mapsUri: capturedMapsLinks[0]?.uri,
+          activeCurrentUserCheckIn?.locationWatermark ||
+          capturedWatermark ||
+          payload.locationWatermark,
+        mapsUri:
+          activeCurrentUserCheckIn?.mapsUri || capturedMapsLinks[0]?.uri,
         photoDataUrl: baseCheckInPhotoUrl,
         checkOutPhotoUrl: uploadedCheckOutPhotoUrl,
+        check_out_lat: resolvedCheckOutLat,
+        check_out_lng: resolvedCheckOutLng,
+        check_out_location_address: resolvedCheckOutAddress,
         status: 'completed',
       };
 
@@ -3546,24 +3693,7 @@ export default function App() {
         ),
       ]);
 
-      // Update `clock_out_time`, `task_description`, and optional Check-Out photo URL on today's active attendance record in Supabase
       if (userEmail) {
-        try {
-          const updatePayload: Record<string, any> = {
-            clock_out_time: now.toISOString(),
-            task_description: trimmed,
-          };
-          if (uploadedCheckOutPhotoUrl && encodedPhotoUrlForDb) {
-            updatePayload.photo_url = encodedPhotoUrlForDb;
-          }
-          await supabase
-            .from('attendance')
-            .update(updatePayload)
-            .ilike('email', userEmail)
-            .is('clock_out_time', null);
-        } catch {
-          // Fallback to local state removal if offline
-        }
         setActiveAttendanceByEmail((prev) => {
           if (!(userEmail in prev)) return prev;
           const next = { ...prev };
@@ -3608,21 +3738,6 @@ export default function App() {
     }
   };
 
-  // Toggle helper for multi-selecting "Personel Terlibat / PIC" from the personnel database
-  const toggleStaffSelection = (
-    staffId: string,
-    currentSelection: string[],
-    setter: React.Dispatch<React.SetStateAction<string[]>>
-  ) => {
-    if (currentSelection.includes(staffId)) {
-      if (currentSelection.length > 1) {
-        setter(currentSelection.filter((id) => id !== staffId));
-      }
-    } else {
-      setter([...currentSelection, staffId]);
-    }
-  };
-
   // Toggle helper for multi-selecting `authorized_personnel` emails in Master Event creation
   const toggleAuthorizedEmailSelection = (emailRaw: string) => {
     const cleanEmail = emailRaw.trim().toLowerCase();
@@ -3645,12 +3760,35 @@ export default function App() {
     }
   };
 
+  const handleOpenCreatePcEventModal = () => {
+    if (!hasFullPettyCashAccess) return;
+    setBudgetEventNameInput('');
+    setBudgetInvolvedStaffIds(
+      currentUser.staffId ? [currentUser.staffId] : []
+    );
+    setBudgetAuthorizedEmails(
+      currentUser.email ? [currentUser.email.trim().toLowerCase()] : []
+    );
+    setNewBudgetAmount('35000000');
+    setBudgetModalError('');
+    setIsBudgetModalOpen(true);
+  };
+
   // 1. MASTER EVENT CREATION (`pc_events` table: event_name, created_by, authorized_personnel, is_completed, approved_budget)
   const handleSaveApprovedBudget = async (e: React.FormEvent) => {
     e.preventDefault();
     setBudgetModalError('');
+    if (!hasFullPettyCashAccess) {
+      setBudgetModalError(
+        'Hanya Super Approver (Finance, Pak Rio, Ibu Hilda, atau Nugi) yang berwenang membuat Event Petty Cash baru.'
+      );
+      return;
+    }
+
     const cleanEventName = budgetEventNameInput.trim();
-    const parsedBudget = Number(String(newBudgetAmount).replace(/[^0-9]/g, ''));
+    const parsedBudget = Math.round(
+      Number(String(newBudgetAmount).replace(/[^0-9]/g, ''))
+    );
 
     if (!cleanEventName) {
       setBudgetModalError('Nama Event (event_name) wajib diisi.');
@@ -3689,16 +3827,6 @@ export default function App() {
 
     setIsSubmittingPcEvent(true);
     try {
-      let createdId = `evt_${Date.now()}`;
-      let createdRow: PcEventRow = {
-        id: createdId,
-        event_name: cleanEventName,
-        created_by: creatorEmail,
-        authorized_personnel: combinedAuthorizedEmails,
-        is_completed: false,
-        approved_budget: parsedBudget,
-      };
-
       const { data: insertedData, error: insertError } = await supabase
         .from('pc_events')
         .insert([
@@ -3711,14 +3839,25 @@ export default function App() {
           },
         ])
         .select(
-          'id, event_name, created_by, authorized_personnel, is_completed, approved_budget'
+          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget'
         )
         .single();
 
-      if (!insertError && insertedData) {
-        createdRow = insertedData as PcEventRow;
-        createdId = String(createdRow.id);
+      if (insertError) {
+        throw new Error(insertError.message);
       }
+
+      const createdRow: PcEventRow = insertedData
+        ? (insertedData as PcEventRow)
+        : {
+            id: `evt_${Date.now()}`,
+            event_name: cleanEventName,
+            created_by: creatorEmail,
+            authorized_personnel: combinedAuthorizedEmails,
+            is_completed: false,
+            approved_budget: parsedBudget,
+          };
+      const createdId = String(createdRow.id);
 
       const mappedEvent = mapPcEventRowToEventBudgetRecord(
         createdRow,
@@ -3728,14 +3867,12 @@ export default function App() {
 
       setEventsList((prev) => [mappedEvent, ...prev]);
       setSelectedEventId(createdId);
-      setExpenseEventNameInput(cleanEventName);
-      setExpenseInvolvedStaffIds(mappedEvent.involvedStaffIds);
       setIsBudgetModalOpen(false);
       setExportStatusBanner({
         title: `Event Baru Dibuat — ${cleanEventName}`,
         message: `Event "${cleanEventName}" dengan Total Dana Approval ${formatIDR(
           parsedBudget
-        )} berhasil disimpan ke tabel pc_events (${combinedAuthorizedEmails.length} personel di authorized_personnel).`,
+        )} berhasil disimpan ke pc_events (${combinedAuthorizedEmails.length} personel diotorisasi).`,
       });
     } catch (err: any) {
       setBudgetModalError(
@@ -3749,6 +3886,7 @@ export default function App() {
   // 2. COMPLETE EVENT WORKFLOW (`Tandai Event Selesai` -> updates `is_completed` to `true` in `pc_events`)
   const handleMarkEventCompleted = async () => {
     if (
+      !hasFullPettyCashAccess ||
       !activeEventBudget ||
       activeEventBudget.eventId === 'evt_none' ||
       activeEventBudget.is_completed ||
@@ -3758,16 +3896,25 @@ export default function App() {
     }
 
     const targetEventId = activeEventBudget.id || activeEventBudget.eventId;
+    const dbEventId = /^\d+$/.test(String(targetEventId))
+      ? Number(targetEventId)
+      : targetEventId;
+
     setIsCompletingPcEvent(true);
     try {
-      await supabase
+      const { error } = await supabase
         .from('pc_events')
         .update({ is_completed: true })
-        .eq('id', targetEventId);
+        .eq('id', dbEventId);
+
+      if (error) {
+        throw new Error(error.message);
+      }
 
       setEventsList((prev) =>
         prev.map((ev) =>
-          ev.eventId === targetEventId || ev.id === targetEventId
+          String(ev.eventId) === String(targetEventId) ||
+          String(ev.id) === String(targetEventId)
             ? {
                 ...ev,
                 is_completed: true,
@@ -3781,237 +3928,232 @@ export default function App() {
         title: `Event Selesai & Dikunci — ${
           activeEventBudget.event_name || activeEventBudget.eventName
         }`,
-        message: `Status is_completed pada pc_events telah diperbarui menjadi true. Form input struk baru kini dikunci, namun tombol Download Laporan Petty Cash (Excel) tetap tersedia.`,
+        message: `Status is_completed pada pc_events telah diperbarui menjadi true. Form input struk baru kini dikunci, namun Export Excel & PDF tetap tersedia.`,
+      });
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menutup Event',
+        message:
+          err?.message || 'Gagal memperbarui status is_completed di pc_events.',
       });
     } finally {
       setIsCompletingPcEvent(false);
     }
   };
 
-  // 3. Functional HTML5 Camera / File Input for Petty Cash Receipt Scan
-  const handlePettyCashReceiptFileChange = (
-    e: React.ChangeEvent<HTMLInputElement>
+  // 3. DETAIL TRANSACTION SUBMISSION FROM OCR RECEIPT SCANNER (`petty_cash_receipts` + `pc_transactions`)
+  const handleSubmitPettyCashFromScanner = async (
+    input: SubmitPettyCashExpenseInput
   ) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const objectUrl = URL.createObjectURL(file);
-    setExpenseReceiptFile(file);
-    setExpenseReceiptDataUrl(objectUrl);
-    setExpenseReceiptLabel(file.name);
-    setExpenseFormError('');
-
-    const defaultEventName =
-      activeEventBudget.eventId !== 'evt_none'
-        ? activeEventBudget.event_name || activeEventBudget.eventName
-        : expenseEventNameInput.trim() || 'Event Operasional Futari';
-    if (!expenseEventNameInput.trim()) {
-      setExpenseEventNameInput(defaultEventName);
-    }
-    const defaultMerchant =
-      expenseMerchant.trim() ||
-      file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ') ||
-      'Merchant Struk Operasional';
-    if (!expenseMerchant.trim()) {
-      setExpenseMerchant(defaultMerchant);
-    }
-    const numericAmount =
-      Number(expenseAmount.replace(/[^0-9]/g, '')) || 250000;
-    if (!expenseAmount.trim()) {
-      setExpenseAmount(String(numericAmount));
-    }
-
-    setSelectedReceiptDetail({
-      id: `preview_${Date.now()}`,
-      eventId: activeEventBudget.eventId,
-      event_id: activeEventBudget.eventId,
-      eventName: defaultEventName,
-      involvedPersonnelIds:
-        expenseInvolvedStaffIds.length > 0
-          ? expenseInvolvedStaffIds
-          : [currentUser.staffId],
-      involvedStaffIds:
-        expenseInvolvedStaffIds.length > 0
-          ? expenseInvolvedStaffIds
-          : [currentUser.staffId],
-      involvedPersonnelNames: [
-        `${currentUser.name} (${currentUser.role})`,
-      ],
-      merchant: defaultMerchant,
-      date: expenseDate,
-      receipt_date: expenseDate,
-      amount: numericAmount,
-      category: expenseCategory,
-      receiptLabel: file.name,
-      receiptDataUrl: objectUrl,
-      receipt_url: objectUrl,
-      submittedBy: currentUser.email || currentUser.name,
-      submitted_by: currentUser.email || currentUser.name,
-      submittedByStaffId: currentUser.staffId,
-    });
-  };
-
-  const handleMintaPitiScanStruk = async () => {
-    setIsScanningOcr(true);
-    setExpenseFormError('');
-    try {
-      const res = await fetch('/api/gemini/ocr', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sampleHint: `Event: ${expenseEventNameInput || activeEventBudget.eventName}`,
-        }),
-      });
-      const data = await res.json();
-      const merchant = data.merchant || 'Kopi Kenangan - Kemang Raya';
-      const date = data.date || new Date().toISOString().slice(0, 10);
-      const amount = Number(data.amount) || 285000;
-      const category = data.category || 'Consumption & Crew Meals';
-
-      setExpenseMerchant(merchant);
-      setExpenseDate(date);
-      setExpenseAmount(String(amount));
-      setExpenseCategory(category);
-      if (!expenseReceiptDataUrl) {
-        const thumbUrl = createReceiptThumbnailDataUrl(merchant, amount, date);
-        setExpenseReceiptLabel(
-          `STRUK_${merchant
-            .replace(/[^a-zA-Z0-9]/g, '_')
-            .toUpperCase()
-            .slice(0, 18)}_${date}.PNG`
-        );
-        setExpenseReceiptDataUrl(thumbUrl);
-      }
-    } catch {
-      const todayIso = new Date().toISOString().slice(0, 10);
-      setExpenseMerchant('Kopi Kenangan - Kemang Raya');
-      setExpenseDate(todayIso);
-      setExpenseAmount('285000');
-      setExpenseCategory('Consumption & Crew Meals');
-      if (!expenseReceiptDataUrl) {
-        const thumbUrl = createReceiptThumbnailDataUrl(
-          'Kopi Kenangan - Kemang Raya',
-          285000,
-          todayIso
-        );
-        setExpenseReceiptLabel('STRUK_KOPI_KENANGAN.PNG');
-        setExpenseReceiptDataUrl(thumbUrl);
-      }
-    } finally {
-      setIsScanningOcr(false);
-    }
-  };
-
-  // 4. DETAIL TRANSACTION SUBMISSION (`pc_transactions` table: event_id, submitted_by, merchant, receipt_date, category, amount, receipt_url)
-  const handleAddPettyCashExpense = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setExpenseFormError('');
-
     if (activeEventBudget.eventId === 'evt_none') {
-      setExpenseFormError(
-        'Silakan pilih atau buat Event terlebih dahulu sebelum mengunggah struk transaksi.'
+      throw new Error(
+        'Silakan pilih atau buat Event Petty Cash terlebih dahulu.'
       );
-      return;
     }
-
-    // Strict Locking: If `is_completed === true`, block any new transaction submission
     if (activeEventBudget.is_completed) {
-      setExpenseFormError(
+      throw new Error(
         'Event ini telah ditandai selesai (is_completed = true). Penambahan struk baru dikunci.'
       );
-      return;
     }
 
-    const cleanMerchant = expenseMerchant.trim();
-    const numericAmount = Number(expenseAmount.replace(/[^0-9]/g, ''));
+    const isAuthorizedForActiveEvent =
+      hasFullPettyCashAccess ||
+      visibleEventsList.some(
+        (ev) => ev.eventId === activeEventBudget.eventId
+      );
+    if (!isAuthorizedForActiveEvent) {
+      throw new Error(
+        'Anda tidak terdaftar dalam authorized_personnel untuk event ini.'
+      );
+    }
+
+    const cleanMerchant = input.merchant.trim();
+    const cleanAmount = Math.round(Number(input.amount) || 0);
+    const cleanDate = input.receiptDate.trim();
 
     if (!cleanMerchant) {
-      setExpenseFormError('Nama Merchant wajib diisi.');
-      return;
+      throw new Error('Nama Merchant wajib diisi.');
     }
-    if (!numericAmount || numericAmount <= 0) {
-      setExpenseFormError('Nominal pengeluaran harus lebih besar dari IDR 0.');
-      return;
+    if (cleanAmount <= 0) {
+      throw new Error('Nominal pengeluaran harus lebih besar dari Rp 0.');
     }
 
     setIsSubmittingPcTransaction(true);
     try {
-      const targetEventId = activeEventBudget.id || activeEventBudget.eventId;
-      const submitterEmail = (currentUser.email || currentUser.name).trim();
+      const rawEventId = activeEventBudget.id ?? activeEventBudget.eventId;
+      const dbEventId = /^\d+$/.test(String(rawEventId))
+        ? Number(rawEventId)
+        : rawEventId;
+      const submitterEmail = (
+        currentUser.email ||
+        currentUser.name ||
+        ''
+      ).trim();
 
-      // Upload receipt file to Supabase Storage if available, otherwise use data/object URL
       let finalReceiptUrl =
-        expenseReceiptDataUrl ||
-        createReceiptThumbnailDataUrl(cleanMerchant, numericAmount, expenseDate);
+        input.previewDataUrl ||
+        createReceiptThumbnailDataUrl(cleanMerchant, cleanAmount, cleanDate);
 
-      const fileToUpload =
-        expenseReceiptFile || receiptFileInputRef.current?.files?.[0] || null;
-      if (fileToUpload) {
-        const ext = (fileToUpload.name.split('.').pop() || 'jpg').toLowerCase();
+      if (input.file) {
+        const rawExt = (input.file.name.split('.').pop() || 'jpg').toLowerCase();
+        const ext = /^[a-z0-9]+$/.test(rawExt) ? rawExt : 'jpg';
         const safeEmail = submitterEmail.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const storagePath = `petty_cash/${safeEmail}-${Date.now()}.${ext}`;
+        const storagePath = `evt_${String(rawEventId)}/${safeEmail}-${Date.now()}.${ext}`;
+
         const { error: uploadErr } = await supabase.storage
-          .from('attendance_photos')
-          .upload(storagePath, fileToUpload, {
+          .from('petty_cash_receipts')
+          .upload(storagePath, input.file, {
             cacheControl: '3600',
             upsert: true,
+            contentType: input.file.type || 'image/jpeg',
           });
-        if (!uploadErr) {
-          const { data: pubData } = supabase.storage
-            .from('attendance_photos')
-            .getPublicUrl(storagePath);
-          if (pubData?.publicUrl) {
-            finalReceiptUrl = pubData.publicUrl;
-          }
+
+        if (uploadErr) {
+          throw new Error(
+            `Gagal mengunggah foto struk ke Supabase Storage (petty_cash_receipts): ${uploadErr.message}`
+          );
+        }
+
+        const { data: pubData } = supabase.storage
+          .from('petty_cash_receipts')
+          .getPublicUrl(storagePath);
+
+        if (pubData?.publicUrl) {
+          finalReceiptUrl = pubData.publicUrl;
         }
       }
 
-      let createdTxId = `pc_${Date.now()}`;
-      const txPayload = {
-        event_id: targetEventId,
+      const txInsertPayload = {
+        event_id: dbEventId,
         submitted_by: submitterEmail,
         merchant: cleanMerchant,
-        receipt_date: expenseDate,
-        category: expenseCategory,
-        amount: numericAmount,
+        receipt_date: cleanDate,
+        category: input.category,
+        amount: cleanAmount,
         receipt_url: finalReceiptUrl,
       };
 
       const { data: insertedTx, error: txError } = await supabase
         .from('pc_transactions')
-        .insert([txPayload])
+        .insert([txInsertPayload])
         .select(
-          'id, event_id, submitted_by, merchant, receipt_date, category, amount, receipt_url'
+          'id, created_at, event_id, submitted_by, merchant, receipt_date, category, amount, receipt_url'
         )
         .single();
 
-      if (!txError && insertedTx) {
-        createdTxId = String((insertedTx as PcTransactionRow).id);
+      if (txError) {
+        throw new Error(
+          `Gagal menyimpan transaksi ke tabel pc_transactions: ${txError.message}`
+        );
       }
 
+      const createdRow: PcTransactionRow = insertedTx
+        ? (insertedTx as PcTransactionRow)
+        : {
+            id: `pc_${Date.now()}`,
+            ...txInsertPayload,
+          };
+
       const newRecord = mapPcTransactionRowToPettyCashRecord(
-        {
-          id: createdTxId,
-          ...txPayload,
-        },
+        createdRow,
         activeEventBudget
       );
 
       setPettyCashList((prev) => [newRecord, ...prev]);
-      setExpenseMerchant('');
-      setExpenseAmount('');
-      setExpenseReceiptFile(null);
-      setExpenseReceiptLabel('');
-      setExpenseReceiptDataUrl('');
-      if (receiptFileInputRef.current) {
-        receiptFileInputRef.current.value = '';
-      }
-    } catch (err: any) {
-      setExpenseFormError(
-        err?.message || 'Gagal menyimpan transaksi ke tabel pc_transactions.'
-      );
+      showToast({
+        type: 'success',
+        title: `Struk Tersimpan — ${cleanMerchant}`,
+        message: `Transaksi sebesar ${formatIDR(
+          cleanAmount
+        )} berhasil diunggah ke petty_cash_receipts & disimpan di pc_transactions.`,
+      });
     } finally {
       setIsSubmittingPcTransaction(false);
     }
+  };
+
+  // 4. SUPER APPROVER EDIT TRANSACTION (`pc_transactions`)
+  const handleUpdatePettyCashTransaction = async (
+    input: UpdatePettyCashExpenseInput
+  ) => {
+    if (!hasFullPettyCashAccess) {
+      throw new Error(
+        'Hanya Super Approver (Finance, Pak Rio, Ibu Hilda, atau Nugi) yang dapat mengedit transaksi.'
+      );
+    }
+    const cleanMerchant = input.merchant.trim();
+    const cleanAmount = Math.round(Number(input.amount) || 0);
+    if (!cleanMerchant || cleanAmount <= 0) {
+      throw new Error('Nama Merchant dan Nominal (> Rp 0) wajib valid.');
+    }
+
+    const dbTxId = /^\d+$/.test(String(input.id)) ? Number(input.id) : input.id;
+    const { error } = await supabase
+      .from('pc_transactions')
+      .update({
+        merchant: cleanMerchant,
+        receipt_date: input.receiptDate,
+        category: input.category,
+        amount: cleanAmount,
+      })
+      .eq('id', dbTxId);
+
+    if (error) {
+      throw new Error(`Gagal memperbarui transaksi: ${error.message}`);
+    }
+
+    setPettyCashList((prev) =>
+      prev.map((tx) =>
+        String(tx.id) === String(input.id)
+          ? {
+              ...tx,
+              merchant: cleanMerchant,
+              date: input.receiptDate,
+              receipt_date: input.receiptDate,
+              category: input.category,
+              amount: cleanAmount,
+            }
+          : tx
+      )
+    );
+
+    showToast({
+      type: 'success',
+      title: 'Transaksi Petty Cash Diperbarui',
+      message: `${cleanMerchant} (${formatIDR(
+        cleanAmount
+      )}) berhasil diperbarui di pc_transactions.`,
+    });
+  };
+
+  // 5. SUPER APPROVER DELETE TRANSACTION (`pc_transactions`)
+  const handleDeletePettyCashTransaction = async (txId: string) => {
+    if (!hasFullPettyCashAccess) {
+      throw new Error(
+        'Hanya Super Approver (Finance, Pak Rio, Ibu Hilda, atau Nugi) yang dapat menghapus transaksi.'
+      );
+    }
+
+    const dbTxId = /^\d+$/.test(String(txId)) ? Number(txId) : txId;
+    const { error } = await supabase
+      .from('pc_transactions')
+      .delete()
+      .eq('id', dbTxId);
+
+    if (error) {
+      throw new Error(`Gagal menghapus transaksi: ${error.message}`);
+    }
+
+    setPettyCashList((prev) =>
+      prev.filter((tx) => String(tx.id) !== String(txId))
+    );
+
+    showToast({
+      type: 'info',
+      title: 'Transaksi Petty Cash Dihapus',
+      message: 'Data transaksi salah input telah dihapus dari pc_transactions.',
+    });
   };
 
   const handleDownloadAttendancePDF = async () => {
@@ -4341,9 +4483,6 @@ export default function App() {
         newEvent.location ||
         ''
       ).trim();
-      const destinationMapsUrl = (
-        newEvent.destination_maps_url || ''
-      ).trim();
       const startTimeIso =
         newEvent.start_time ||
         new Date(`${newEvent.startDate}T09:00:00`).toISOString();
@@ -4365,7 +4504,6 @@ export default function App() {
         purpose: bookingPurpose,
         title: bookingPurpose,
         destination_name: destinationName || null,
-        destination_maps_url: destinationMapsUrl || null,
         approval_status: initialApprovalStatus,
       };
 
@@ -4379,7 +4517,6 @@ export default function App() {
             end_time: endTimeIso,
             purpose: bookingPurpose,
             destination_name: destinationName || null,
-            destination_maps_url: destinationMapsUrl || null,
             approval_status: initialApprovalStatus,
           },
         ])
@@ -4469,10 +4606,6 @@ export default function App() {
       updates.destination_name !== undefined
         ? updates.destination_name
         : updates.location ?? existingBooking?.destination_name ?? null;
-    const updatedDestinationMapsUrl =
-      updates.destination_maps_url !== undefined
-        ? updates.destination_maps_url
-        : existingBooking?.destination_maps_url ?? null;
     const updatedOverrideNote =
       updates.admin_override_note !== undefined
         ? updates.admin_override_note
@@ -4486,7 +4619,6 @@ export default function App() {
       end_time: updatedEndTime,
       purpose: updatedPurpose,
       destination_name: updatedDestinationName,
-      destination_maps_url: updatedDestinationMapsUrl,
       approval_status: updatedApprovalStatus,
       approved_by: updatedApprovedBy,
       admin_override_note: updatedOverrideNote,
@@ -4577,7 +4709,6 @@ export default function App() {
               start_time: updatedStartTime,
               end_time: updatedEndTime,
               destination_name: updatedDestinationName,
-              destination_maps_url: updatedDestinationMapsUrl,
               approval_status: updatedApprovalStatus,
               approved_by: updatedApprovedBy,
               admin_override_note: updatedOverrideNote,
@@ -4769,6 +4900,22 @@ export default function App() {
         title: result.title,
         message: result.summaryMessage,
         cloudUrl: result.cloudUrl,
+      });
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleDownloadPettyCashPDF = async () => {
+    setIsExporting(true);
+    try {
+      const result = await exportPettyCashReportPDF(
+        activeEventBudget,
+        activeEventExpenses
+      );
+      setExportStatusBanner({
+        title: result.title,
+        message: result.summaryMessage,
       });
     } finally {
       setIsExporting(false);
@@ -6195,15 +6342,12 @@ export default function App() {
                       <button
                         type="button"
                         data-testid="dashboard-quick-checkin-btn"
-                        onClick={() => {
-                          setCheckInError('');
-                          setIsPhotoModalOpen(true);
-                        }}
+                        onClick={handleEvaluateClockOutRule}
                         className="px-2.5 md:px-4 py-2 rounded-lg text-[11px] md:text-xs font-semibold text-white bg-gradient-to-r from-rose-600 to-orange-500 hover:opacity-95 flex items-center justify-center gap-1.5 whitespace-nowrap shadow-md"
                       >
-                        <LogOut className="w-3.5 h-3.5 shrink-0" />
+                        <Camera className="w-3.5 h-3.5 shrink-0" />
                         <span className="truncate">
-                          Check-Out ({activeCurrentUserCheckIn.mode})
+                          Photo Check-Out ({activeCurrentUserCheckIn.mode})
                         </span>
                       </button>
                     </>
@@ -7246,48 +7390,124 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Right: Latest Captured / Uploaded Watermarked Photo Preview */}
+                {/* Right: Side-by-Side Today's Check-In & Clock-Out Verification Preview */}
                 <div
                   className={`lg:col-span-6 p-4 md:p-6 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}
                 >
-                  <div>
-                    <h2 className="text-base font-bold font-display break-words">
-                      Foto Kehadiran
-                    </h2>
-                    <p className={`text-xs mt-1 break-words ${mutedText}`}>
-                      Menampilkan foto kehadiran yang diunggah beserta cap waktu otomatis dan koordinat lokasi Google Maps.
-                    </p>
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <h2 className="text-base font-bold font-display break-words">
+                        Bukti Foto &amp; Lokasi (Check-In &amp; Clock-Out)
+                      </h2>
+                      <p className={`text-xs mt-1 break-words ${mutedText}`}>
+                        Menampilkan foto selfie berwatermark serta titik koordinat GPS real-time saat masuk dan pulang.
+                      </p>
+                    </div>
+                    {(activeCurrentUserCheckIn ||
+                      todayCompletedUserAttendance) && (
+                      <button
+                        type="button"
+                        data-testid="open-today-attendance-audit-btn"
+                        onClick={() =>
+                          setSelectedAttendanceAuditLog(
+                            todayCompletedUserAttendance ||
+                              activeCurrentUserCheckIn
+                          )
+                        }
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 hover:bg-[#00B4D8]/25 shrink-0 cursor-pointer"
+                      >
+                        Audit Penuh
+                      </button>
+                    )}
                   </div>
 
                   {capturedPhotoUrl ||
                   activeCurrentUserCheckIn?.photoDataUrl ||
                   todayCompletedUserAttendance?.photoDataUrl ? (
                     <div className="mt-4 space-y-3">
-                      <div className="w-full rounded-xl border border-slate-700 bg-slate-950/90 flex items-center justify-center overflow-hidden p-1.5">
-                        <img
-                          src={
-                            capturedPhotoUrl ||
-                            activeCurrentUserCheckIn?.photoDataUrl ||
-                            todayCompletedUserAttendance?.photoDataUrl ||
-                            ''
-                          }
-                          alt="Watermarked Attendance Check-In"
-                          data-testid="checkin-inline-preview-img"
-                          referrerPolicy="no-referrer"
-                          className="w-full max-h-80 object-contain rounded-lg block mx-auto"
-                        />
+                      <div
+                        className={`grid gap-3 ${
+                          todayCompletedUserAttendance?.checkOutPhotoUrl
+                            ? 'grid-cols-1 sm:grid-cols-2'
+                            : 'grid-cols-1'
+                        }`}
+                      >
+                        {/* Check-In Card */}
+                        <div className="rounded-xl border border-slate-700 bg-slate-950/90 p-2 space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px] font-mono px-1">
+                            <span className="font-bold text-[#00B4D8]">
+                              CHECK-IN (
+                              {activeCurrentUserCheckIn?.checkInTime ||
+                                todayCompletedUserAttendance?.checkInTime ||
+                                checkInInputTime}{' '}
+                              WIB)
+                            </span>
+                            <span className="text-slate-400">
+                              {activeCurrentUserCheckIn?.mode ||
+                                todayCompletedUserAttendance?.mode ||
+                                selectedWorkMode}
+                            </span>
+                          </div>
+                          <img
+                            src={
+                              activeCurrentUserCheckIn?.photoDataUrl ||
+                              todayCompletedUserAttendance?.photoDataUrl ||
+                              capturedPhotoUrl ||
+                              ''
+                            }
+                            alt="Watermarked Attendance Check-In"
+                            data-testid="checkin-inline-preview-img"
+                            referrerPolicy="no-referrer"
+                            onClick={() =>
+                              setSelectedAttendanceAuditLog(
+                                todayCompletedUserAttendance ||
+                                  activeCurrentUserCheckIn
+                              )
+                            }
+                            className="w-full max-h-60 object-contain rounded-lg block mx-auto cursor-pointer"
+                          />
+                        </div>
+
+                        {/* Clock-Out Card (shown when today's attendance has completed Clock-Out) */}
+                        {todayCompletedUserAttendance?.checkOutPhotoUrl && (
+                          <div className="rounded-xl border border-emerald-500/40 bg-slate-950/90 p-2 space-y-1.5">
+                            <div className="flex items-center justify-between text-[10px] font-mono px-1">
+                              <span className="font-bold text-emerald-400">
+                                CLOCK-OUT (
+                                {todayCompletedUserAttendance.checkOutTime} WIB)
+                              </span>
+                              <span className="text-emerald-300">VERIFIED</span>
+                            </div>
+                            <img
+                              src={todayCompletedUserAttendance.checkOutPhotoUrl}
+                              alt="Watermarked Attendance Clock-Out"
+                              data-testid="checkout-inline-preview-img"
+                              referrerPolicy="no-referrer"
+                              onClick={() =>
+                                setSelectedAttendanceAuditLog(
+                                  todayCompletedUserAttendance
+                                )
+                              }
+                              className="w-full max-h-60 object-contain rounded-lg block mx-auto cursor-pointer"
+                            />
+                          </div>
+                        )}
                       </div>
+
                       <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                         <span className="font-mono text-[#00B4D8]">
                           Mode:{' '}
                           {activeCurrentUserCheckIn?.mode ||
                             todayCompletedUserAttendance?.mode ||
                             selectedWorkMode}{' '}
-                          · Jam:{' '}
+                          · In:{' '}
                           {activeCurrentUserCheckIn?.checkInTime ||
                             todayCompletedUserAttendance?.checkInTime ||
                             checkInInputTime}{' '}
                           WIB
+                          {todayCompletedUserAttendance?.checkOutTime
+                            ? ` · Out: ${todayCompletedUserAttendance.checkOutTime} WIB`
+                            : ''}
                         </span>
                         {capturedMapsLinks.map((lnk, idx) => (
                           <a
@@ -7462,45 +7682,59 @@ export default function App() {
                                   </div>
                                 )}
                               </td>
-                              <td className="py-2.5 px-3 whitespace-normal break-words max-w-xs">
+                              <td className="py-2.5 px-3 whitespace-normal break-words max-w-xs space-y-1">
                                 <p className="font-medium break-words">
                                   {getAttendanceJobDescription(log)}
                                 </p>
                                 <p className={`text-[11px] break-words ${mutedText}`}>
-                                  {log.locationWatermark}
+                                  <strong className="text-[#00B4D8]">In:</strong>{' '}
+                                  {log.location_address || log.locationWatermark || '-'}
                                 </p>
+                                {(log.check_out_location_address ||
+                                  (typeof log.check_out_lat === 'number' &&
+                                    typeof log.check_out_lng === 'number')) && (
+                                  <p className="text-[11px] break-words text-emerald-400/90">
+                                    <strong>Out:</strong>{' '}
+                                    {log.check_out_location_address ||
+                                      `${log.check_out_lat?.toFixed(5)}, ${log.check_out_lng?.toFixed(5)}`}
+                                  </p>
+                                )}
                               </td>
                               <td className="py-2.5 px-3 whitespace-normal">
                                 <div className="flex flex-wrap items-center gap-2">
                                   {log.photoDataUrl && (
-                                    <a
-                                      href={log.photoDataUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-[#00B4D8] hover:underline"
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedAttendanceAuditLog(log)
+                                      }
+                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-[#00B4D8] hover:underline cursor-pointer"
                                     >
                                       <img
                                         src={log.photoDataUrl}
                                         alt={`Check-In ${log.staffName}`}
+                                        referrerPolicy="no-referrer"
                                         className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-[#00B4D8]"
                                       />
-                                      <span>[Lihat Foto In]</span>
-                                    </a>
+                                      <span>[Foto In]</span>
+                                    </button>
                                   )}
                                   {log.checkOutPhotoUrl && (
-                                    <a
-                                      href={log.checkOutPhotoUrl}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:underline"
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedAttendanceAuditLog(log)
+                                      }
+                                      className="group inline-flex flex-col items-center gap-0.5 text-[10px] font-semibold text-emerald-400 hover:underline cursor-pointer"
                                     >
                                       <img
                                         src={log.checkOutPhotoUrl}
                                         alt={`Check-Out ${log.staffName}`}
+                                        referrerPolicy="no-referrer"
                                         className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-emerald-400"
                                       />
-                                      <span>[Lihat Foto Out]</span>
-                                    </a>
+                                      <span>[Foto Out]</span>
+                                    </button>
                                   )}
                                   {log.leaveAttachmentUrl && (
                                     <a
@@ -7512,14 +7746,33 @@ export default function App() {
                                       <img
                                         src={log.leaveAttachmentUrl}
                                         alt={`Bukti Izin ${log.staffName}`}
+                                        referrerPolicy="no-referrer"
                                         className="w-12 h-9 object-cover rounded border border-slate-700 group-hover:border-amber-400"
                                       />
                                       <span>[Bukti Izin]</span>
                                     </a>
                                   )}
+                                  {(log.photoDataUrl ||
+                                    log.checkOutPhotoUrl ||
+                                    typeof log.latitude === 'number' ||
+                                    typeof log.check_out_lat === 'number') && (
+                                    <button
+                                      type="button"
+                                      data-testid={`open-audit-row-${log.id}`}
+                                      onClick={() =>
+                                        setSelectedAttendanceAuditLog(log)
+                                      }
+                                      className="px-2.5 py-1.5 rounded-lg text-[10px] font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 hover:bg-[#00B4D8]/25 inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <MapPin className="w-3 h-3" />
+                                      <span>Audit In/Out</span>
+                                    </button>
+                                  )}
                                   {!log.photoDataUrl &&
                                     !log.checkOutPhotoUrl &&
-                                    !log.leaveAttachmentUrl && (
+                                    !log.leaveAttachmentUrl &&
+                                    typeof log.latitude !== 'number' &&
+                                    typeof log.check_out_lat !== 'number' && (
                                       <span className="text-[11px] text-slate-500">
                                         -
                                       </span>
@@ -7563,753 +7816,30 @@ export default function App() {
 
           {/* =================================================================
               TAB 3: PETTY CASH MASTER-DETAIL (`pc_events` & `pc_transactions`)
-              WITH STRICT RBAC, EVENT COMPLETION WORKFLOW & EXCELJS EMBEDDED RECEIPTS
+              WITH REAL TESSERACT OCR SCANNER, RBAC HIERARCHY & PDF + EXCEL EXPORT
              ================================================================= */}
           {activeTab === 'pettycash' && (
-            <div className="space-y-3.5 md:space-y-6">
-              {/* Top Petty Cash Header & Strict RBAC Badge */}
-              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 md:gap-4">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5 md:gap-2">
-                    <span className="text-[10px] md:text-xs font-semibold text-[#00B4D8]">
-                      PETTY CASH · MASTER-DETAIL
-                    </span>
-                    <span
-                      data-testid="petty-cash-privacy-badge"
-                      className={`px-2 md:px-2.5 py-0.5 rounded-md text-[10px] md:text-[11px] font-semibold border ${
-                        hasFullPettyCashAccess
-                          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-                          : 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                      }`}
-                    >
-                      {hasFullPettyCashAccess
-                        ? `Global Access (${visibleEventsList.length} Event)`
-                        : `Strict RBAC (${visibleEventsList.length} Event)`}
-                    </span>
-                  </div>
-                  <h1 className="text-lg sm:text-xl md:text-2xl font-bold font-display mt-1 leading-snug break-words">
-                    Manajemen Petty Cash Event &amp; Laporan Excel
-                  </h1>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 w-full md:w-auto md:flex md:flex-wrap md:items-center md:gap-3">
-                  {/* Create Master Event (`pc_events`) Button */}
-                  <button
-                    type="button"
-                    data-testid="open-input-dana-event-btn"
-                    onClick={() => {
-                      setBudgetEventNameInput('');
-                      setBudgetInvolvedStaffIds(
-                        currentUser.staffId ? [currentUser.staffId] : []
-                      );
-                      setBudgetAuthorizedEmails(
-                        currentUser.email
-                          ? [currentUser.email.trim().toLowerCase()]
-                          : []
-                      );
-                      setNewBudgetAmount('35000000');
-                      setBudgetModalError('');
-                      setIsBudgetModalOpen(true);
-                    }}
-                    className={`px-2.5 md:px-4 py-2 md:py-2.5 rounded-xl text-[11px] md:text-xs font-semibold border flex items-center justify-center gap-1.5 md:gap-2 whitespace-nowrap ${
-                      isDark
-                        ? 'border-[#00B4D8] text-[#00B4D8] bg-slate-900 hover:bg-slate-800'
-                        : 'border-[#0277BD] text-[#0277BD] bg-white hover:bg-slate-100'
-                    }`}
-                  >
-                    <PlusCircle className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
-                    <span className="md:hidden">Buat Event</span>
-                    <span className="hidden md:inline">Buat Event Baru (Master pc_events)</span>
-                  </button>
-
-                  {/* "Download Laporan Petty Cash (Excel)" Button — ALWAYS accessible for authorized users whether event is active or completed */}
-                  <button
-                    type="button"
-                    disabled={
-                      isExporting || activeEventBudget.eventId === 'evt_none'
-                    }
-                    onClick={handleDownloadPettyCashExcel}
-                    data-testid="download-petty-cash-excel-btn"
-                    className="px-2.5 md:px-4 py-2 md:py-2.5 rounded-xl text-[11px] md:text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 flex items-center justify-center gap-1.5 md:gap-2 whitespace-nowrap shadow-md"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0" />
-                    <span className="md:hidden">
-                      {isExporting ? 'Exporting...' : 'Download Excel'}
-                    </span>
-                    <span className="hidden md:inline">
-                      {isExporting
-                        ? 'Generating Excel (.xlsx)...'
-                        : 'Download Laporan Petty Cash (Excel)'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              {/* STRICT PETTY CASH FILTERING (RBAC):
-                  Show empty RBAC state if no event matches (Global Access OR created_by == user.email OR authorized_personnel includes user.email) */}
-              {visibleEventsList.length === 0 ? (
-                <div
-                  data-testid="petty-cash-no-assigned-events-rbac"
-                  className="p-5 md:p-8 rounded-2xl border border-amber-500/40 bg-amber-500/10 text-center space-y-2.5 md:space-y-3"
-                >
-                  <Lock className="w-7 h-7 md:w-8 md:h-8 text-amber-400 mx-auto" />
-                  <h2 className="text-sm md:text-base font-bold font-display text-amber-300">
-                    Belum Ada Event Petty Cash Sesuai Hak Akses Anda
-                  </h2>
-                  <p className={`text-xs max-w-xl mx-auto break-words ${mutedText}`}>
-                    Akun <strong>{currentUser.name}</strong> (
-                    <code className="break-all">{currentUser.email}</code> · Role:{' '}
-                    <strong>{currentUser.role}</strong>) belum memiliki event di{' '}
-                    <code>pc_events</code> sebagai <code>created_by</code> maupun
-                    di dalam array <code>authorized_personnel</code>. Klik tombol{' '}
-                    <strong>Buat Event</strong> di atas untuk membuat event baru.
-                  </p>
-                </div>
-              ) : (
-                <>
-                  {/* Master Event Selector (`Pilih Event`), Completion Button (`Tandai Event Selesai`) & Summary Cards */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-4 items-stretch">
-                    <div
-                      className={`lg:col-span-6 p-3.5 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}
-                    >
-                      <div className="space-y-2.5 md:space-y-3">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <label
-                            htmlFor="active-event-select"
-                            className="block text-[11px] md:text-xs font-semibold text-[#00B4D8]"
-                          >
-                            Pilih Event (Aktif &amp; Selesai):
-                          </label>
-                          <span
-                            data-testid="pc-event-status-badge"
-                            className={`px-2 md:px-2.5 py-0.5 rounded-full text-[10px] md:text-[11px] font-bold border ${
-                              activeEventBudget.is_completed
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                            }`}
-                          >
-                            {activeEventBudget.is_completed
-                              ? '✓ EVENT SELESAI'
-                              : '● EVENT AKTIF'}
-                          </span>
-                        </div>
-
-                        <select
-                          id="active-event-select"
-                          data-testid="active-event-select"
-                          value={activeEventBudget.eventId}
-                          onChange={(e) => {
-                            const evId = e.target.value;
-                            setSelectedEventId(evId);
-                            const found = visibleEventsList.find(
-                              (ev) => ev.eventId === evId
-                            );
-                            if (found) {
-                              setExpenseEventNameInput(
-                                found.event_name || found.eventName
-                              );
-                              setExpenseInvolvedStaffIds(found.involvedStaffIds);
-                            }
-                          }}
-                          className={`w-full px-3 py-2 md:py-2.5 rounded-lg text-xs font-semibold border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
-                            isDark
-                              ? 'bg-slate-950 border-slate-700 text-white'
-                              : 'bg-slate-50 border-slate-300 text-slate-900'
-                          }`}
-                        >
-                          {visibleEventsList.map((ev) => (
-                            <option key={ev.eventId} value={ev.eventId}>
-                              [{ev.is_completed ? 'SELESAI' : 'AKTIF'}]{' '}
-                              {ev.event_name || ev.eventName} (Dibuat:{' '}
-                              {ev.created_by || 'PM/PIC'})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div
-                        className={`mt-2.5 md:mt-3 pt-2.5 md:pt-3 border-t border-slate-700/30 text-xs space-y-2 ${mutedText}`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-[11px] md:text-xs break-all">
-                            <strong>Dibuat Oleh:</strong>{' '}
-                            <code className="text-[#00B4D8]">
-                              {activeEventBudget.created_by || currentUser.email}
-                            </code>
-                          </p>
-                          {!activeEventBudget.is_completed ? (
-                            <button
-                              type="button"
-                              disabled={isCompletingPcEvent}
-                              onClick={handleMarkEventCompleted}
-                              data-testid="mark-event-completed-btn"
-                              className="px-3 md:px-3.5 py-1.5 rounded-lg text-[11px] md:text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1.5 shadow-sm transition-colors"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>
-                                {isCompletingPcEvent
-                                  ? 'Menyimpan...'
-                                  : 'Tandai Event Selesai'}
-                              </span>
-                            </button>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-                              <Lock className="w-3.5 h-3.5" />
-                              <span>Terkunci (Selesai)</span>
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[10px] md:text-[11px] text-[#00B4D8] break-words">
-                          <strong>Authorized Personnel:</strong>{' '}
-                          {activeEventBudget.authorized_personnel &&
-                          activeEventBudget.authorized_personnel.length > 0
-                            ? activeEventBudget.authorized_personnel.join(', ')
-                            : activeEventBudget.involvedPersonnelNames.join(', ')}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* 3 Financial Metrics Summary Cards (Compact 2-Col + Full-Width Balance on Mobile < 768px) */}
-                    <div className="lg:col-span-6 grid grid-cols-2 sm:grid-cols-3 gap-2.5 md:gap-4">
-                      {/* Card 1: Dana Approval (`approved_budget` from `pc_events`) */}
-                      <div className={`p-3 md:p-5 rounded-xl border min-w-0 ${surfaceCard}`}>
-                        <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
-                          Dana Approval
-                        </p>
-                        <p
-                          data-testid="approved-budget-display"
-                          className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-[#00B4D8] truncate"
-                        >
-                          {formatIDR(pettyCashSummary.approvedBudget)}
-                        </p>
-                        <p className={`text-[10px] md:text-[11px] mt-1 truncate ${mutedText}`}>
-                          Plafon Awal
-                        </p>
-                      </div>
-
-                      {/* Card 2: Total Pengeluaran (Sum of `amount` from `pc_transactions`) */}
-                      <div className={`p-3 md:p-5 rounded-xl border min-w-0 ${surfaceCard}`}>
-                        <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
-                          Total Pengeluaran
-                        </p>
-                        <p
-                          data-testid="total-spent-display"
-                          className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-amber-500 truncate"
-                        >
-                          {formatIDR(pettyCashSummary.totalSpent)}
-                        </p>
-                        <p
-                          className={`text-[10px] md:text-[11px] mt-1 font-mono tabular-nums truncate ${mutedText}`}
-                        >
-                          {activeEventExpenses.length} Struk · {pettyCashSummary.utilizationPercent}%
-                        </p>
-                      </div>
-
-                      {/* Card 3: Sisa Saldo OR 'Sisa Dana Dikembalikan ke Kantor' (Refund to Office) when `is_completed === true` */}
-                      <div
-                        data-testid="remaining-balance-card"
-                        className={`col-span-2 sm:col-span-1 p-3 md:p-5 rounded-xl border min-w-0 transition-all ${
-                          activeEventBudget.is_completed
-                            ? 'bg-emerald-500/15 border-2 border-emerald-400 shadow-lg shadow-emerald-500/10'
-                            : surfaceCard
-                        }`}
-                      >
-                        <div className="flex items-center justify-between gap-1">
-                          <p
-                            data-testid="remaining-balance-label"
-                            className={`text-[11px] md:text-xs font-bold truncate ${
-                              activeEventBudget.is_completed
-                                ? 'text-emerald-300'
-                                : mutedText
-                            }`}
-                          >
-                            {activeEventBudget.is_completed
-                              ? 'Sisa Dana Dikembalikan ke Kantor'
-                              : 'Sisa Saldo'}
-                          </p>
-                          {activeEventBudget.is_completed && (
-                            <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-emerald-500/30 text-emerald-200 border border-emerald-400/40 shrink-0">
-                              Refund
-                            </span>
-                          )}
-                        </div>
-                        <p
-                          data-testid="remaining-balance-display"
-                          className={`text-base md:text-lg font-bold font-mono tabular-nums mt-1 truncate ${
-                            activeEventBudget.is_completed
-                              ? 'text-emerald-300'
-                              : pettyCashSummary.remainingBalance < 0
-                              ? 'text-rose-400'
-                              : 'text-emerald-500'
-                          }`}
-                        >
-                          {formatIDR(pettyCashSummary.remainingBalance)}
-                        </p>
-                        <p
-                          className={`text-[10px] md:text-[11px] mt-1 truncate ${
-                            activeEventBudget.is_completed
-                              ? 'text-emerald-200/90 font-semibold'
-                              : mutedText
-                          }`}
-                        >
-                          {activeEventBudget.is_completed
-                            ? 'Wajib Disetor PIC ke Finance (Refund to Office)'
-                            : 'Dana Approval − Total Pengeluaran'}
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Detail Section: Left = Input Receipt Form (or Locked Card if is_completed === true), Right = Transactions Table */}
-                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-6">
-                    {activeEventBudget.is_completed ? (
-                      <div
-                        data-testid="petty-cash-event-completed-locked"
-                        className={`lg:col-span-5 p-4 md:p-6 rounded-xl border flex flex-col items-center justify-center text-center space-y-3 md:space-y-4 min-w-0 ${surfaceCard}`}
-                      >
-                        <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
-                          <Lock className="w-6 h-6" />
-                        </div>
-                        <div className="space-y-1.5">
-                          <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                            EVENT COMPLETED · INPUT DIKUNCI
-                          </span>
-                          <h2 className="text-base font-bold font-display">
-                            Event &ldquo;
-                            {activeEventBudget.event_name ||
-                              activeEventBudget.eventName}
-                            &rdquo; Telah Selesai
-                          </h2>
-                          <p className={`text-xs max-w-sm mx-auto ${mutedText}`}>
-                            Event ini telah ditandai selesai (
-                            <code>is_completed = true</code>). Penambahan struk
-                            Petty Cash baru telah dinonaktifkan sepenuhnya.
-                          </p>
-                        </div>
-
-                        {/* Highlighted Refund Summary Box for Finance */}
-                        <div className="w-full p-4 rounded-xl bg-emerald-500/10 border border-emerald-400/40 text-left space-y-2 text-xs">
-                          <div className="flex items-center justify-between">
-                            <span className={mutedText}>Dana Approval:</span>
-                            <span className="font-mono font-semibold text-[#00B4D8]">
-                              {formatIDR(pettyCashSummary.approvedBudget)}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between">
-                            <span className={mutedText}>Total Pengeluaran:</span>
-                            <span className="font-mono font-semibold text-amber-400">
-                              {formatIDR(pettyCashSummary.totalSpent)}
-                            </span>
-                          </div>
-                          <div className="pt-2 border-t border-emerald-500/30 flex items-center justify-between">
-                            <span className="font-bold text-emerald-300">
-                              Sisa Dana Dikembalikan ke Kantor:
-                            </span>
-                            <span className="font-mono text-sm font-bold text-emerald-300">
-                              {formatIDR(pettyCashSummary.remainingBalance)}
-                            </span>
-                          </div>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={isExporting}
-                          onClick={handleDownloadPettyCashExcel}
-                          className="px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 flex items-center gap-2 shadow-md"
-                        >
-                          <FileSpreadsheet className="w-4 h-4" />
-                          <span>
-                            Download Laporan Petty Cash (Excel + Foto Struk)
-                          </span>
-                        </button>
-                      </div>
-                    ) : (
-                      <form
-                        onSubmit={handleAddPettyCashExpense}
-                        className={`lg:col-span-5 p-3.5 md:p-6 rounded-xl border space-y-3 md:space-y-4 min-w-0 ${surfaceCard}`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <h2 className="text-base font-bold font-display">
-                              Input Struk Baru (Detail pc_transactions)
-                            </h2>
-                            <p className={`text-[11px] ${mutedText}`}>
-                              Event Aktif:{' '}
-                              <strong className="text-[#00B4D8]">
-                                {activeEventBudget.event_name ||
-                                  activeEventBudget.eventName}
-                              </strong>
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={isScanningOcr}
-                            onClick={handleMintaPitiScanStruk}
-                            className="px-3 py-1.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 flex items-center gap-1.5 shadow-sm whitespace-nowrap"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>
-                              {isScanningOcr ? 'Scanning...' : 'Auto-Fill OCR'}
-                            </span>
-                          </button>
-                        </div>
-
-                        {/* HTML5 Camera & File Upload for `receipt_url` */}
-                        <div
-                          className={`p-3.5 rounded-xl border ${
-                            isDark
-                              ? 'bg-slate-950/90 border-slate-800'
-                              : 'bg-slate-50 border-slate-200'
-                          } space-y-2`}
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <label
-                              htmlFor="petty-cash-receipt-file-input"
-                              className="text-xs font-semibold text-[#00B4D8] flex items-center gap-1.5 cursor-pointer"
-                            >
-                              <Camera className="w-3.5 h-3.5" />
-                              <span>Upload Foto Struk (receipt_url)</span>
-                            </label>
-                            {expenseReceiptLabel && (
-                              <span className="text-[10px] font-mono text-emerald-400 truncate max-w-[140px]">
-                                {expenseReceiptLabel}
-                              </span>
-                            )}
-                          </div>
-                          <input
-                            ref={receiptFileInputRef}
-                            id="petty-cash-receipt-file-input"
-                            data-testid="petty-cash-receipt-file-input"
-                            type="file"
-                            accept="image/*"
-                            capture="environment"
-                            onChange={handlePettyCashReceiptFileChange}
-                            className="block w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0277BD] file:text-white hover:file:bg-[#00B4D8] cursor-pointer"
-                          />
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="pc-merchant-input"
-                            className="block text-xs font-medium mb-1"
-                          >
-                            Nama Merchant (merchant)
-                          </label>
-                          <input
-                            id="pc-merchant-input"
-                            type="text"
-                            value={expenseMerchant}
-                            onChange={(e) => setExpenseMerchant(e.target.value)}
-                            placeholder="Contoh: Kopi Kenangan - Kemang Raya"
-                            className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                              isDark
-                                ? 'bg-slate-950 border-slate-700 text-white'
-                                : 'bg-slate-50 border-slate-300 text-slate-900'
-                            }`}
-                          />
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-3">
-                          <div>
-                            <label
-                              htmlFor="pc-date-input"
-                              className="block text-xs font-medium mb-1"
-                            >
-                              Tanggal Struk (receipt_date)
-                            </label>
-                            <input
-                              id="pc-date-input"
-                              type="date"
-                              value={expenseDate}
-                              onChange={(e) => setExpenseDate(e.target.value)}
-                              className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${
-                                isDark
-                                  ? 'bg-slate-950 border-slate-700 text-white'
-                                  : 'bg-slate-50 border-slate-300 text-slate-900'
-                              }`}
-                            />
-                          </div>
-
-                          <div>
-                            <label
-                              htmlFor="pc-amount-input"
-                              className="block text-xs font-medium mb-1"
-                            >
-                              Nominal IDR (amount)
-                            </label>
-                            <input
-                              id="pc-amount-input"
-                              type="number"
-                              value={expenseAmount}
-                              onChange={(e) => setExpenseAmount(e.target.value)}
-                              placeholder="285000"
-                              className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${
-                                isDark
-                                  ? 'bg-slate-950 border-slate-700 text-white'
-                                  : 'bg-slate-50 border-slate-300 text-slate-900'
-                              }`}
-                            />
-                          </div>
-                        </div>
-
-                        <div>
-                          <label
-                            htmlFor="pc-category-select"
-                            className="block text-xs font-medium mb-1"
-                          >
-                            Kategori Pengeluaran (category)
-                          </label>
-                          <select
-                            id="pc-category-select"
-                            value={expenseCategory}
-                            onChange={(e) => setExpenseCategory(e.target.value)}
-                            className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                              isDark
-                                ? 'bg-slate-950 border-slate-700 text-white'
-                                : 'bg-slate-50 border-slate-300 text-slate-900'
-                            }`}
-                          >
-                            <option value="Consumption & Crew Meals">
-                              Consumption &amp; Crew Meals
-                            </option>
-                            <option value="Production & Stage Supplies">
-                              Production &amp; Stage Supplies
-                            </option>
-                            <option value="Transport & Mobilization">
-                              Transport &amp; Mobilization
-                            </option>
-                            <option value="Talent & Hospitality">
-                              Talent &amp; Hospitality
-                            </option>
-                          </select>
-                        </div>
-
-                        {expenseReceiptDataUrl && (
-                          <div
-                            data-testid="petty-cash-uploaded-receipt-preview"
-                            className="p-3 rounded-xl border border-[#00B4D8]/40 bg-[#00B4D8]/10 space-y-2"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="text-xs min-w-0">
-                                <p className="font-semibold text-[#00B4D8] truncate">
-                                  Preview Foto Struk
-                                </p>
-                                <p className={`text-[11px] truncate ${mutedText}`}>
-                                  {expenseReceiptLabel}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                data-testid="open-receipt-detail-modal-from-form-btn"
-                                onClick={() =>
-                                  setSelectedReceiptDetail({
-                                    id: `preview_${Date.now()}`,
-                                    eventId: activeEventBudget.eventId,
-                                    event_id: activeEventBudget.eventId,
-                                    eventName:
-                                      activeEventBudget.event_name ||
-                                      activeEventBudget.eventName,
-                                    involvedPersonnelIds: expenseInvolvedStaffIds,
-                                    involvedStaffIds: expenseInvolvedStaffIds,
-                                    involvedPersonnelNames: [
-                                      `${currentUser.name} (${currentUser.role})`,
-                                    ],
-                                    merchant:
-                                      expenseMerchant ||
-                                      'Merchant Struk Operasional',
-                                    date: expenseDate,
-                                    receipt_date: expenseDate,
-                                    amount:
-                                      Number(
-                                        expenseAmount.replace(/[^0-9]/g, '')
-                                      ) || 0,
-                                    category: expenseCategory,
-                                    receiptLabel:
-                                      expenseReceiptLabel ||
-                                      'Uploaded_Receipt.jpg',
-                                    receiptDataUrl: expenseReceiptDataUrl,
-                                    receipt_url: expenseReceiptDataUrl,
-                                    submittedBy:
-                                      currentUser.email || currentUser.name,
-                                    submitted_by:
-                                      currentUser.email || currentUser.name,
-                                    submittedByStaffId: currentUser.staffId,
-                                  })
-                                }
-                                className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-[#0277BD] text-white hover:bg-[#00B4D8] shrink-0"
-                              >
-                                Buka Modal Detail Struk
-                              </button>
-                            </div>
-                            <img
-                              src={expenseReceiptDataUrl}
-                              alt="Scanned Receipt Preview"
-                              data-testid="petty-cash-form-preview-img"
-                              referrerPolicy="no-referrer"
-                              className="w-full h-36 object-cover rounded border border-slate-600 cursor-pointer"
-                            />
-                          </div>
-                        )}
-
-                        {expenseFormError && (
-                          <p className="text-xs text-rose-400 font-medium">
-                            {expenseFormError}
-                          </p>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={isSubmittingPcTransaction}
-                          data-testid="save-petty-cash-expense-btn"
-                          className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-white bg-[#0277BD] hover:bg-[#00B4D8] disabled:opacity-50 transition-colors"
-                        >
-                          {isSubmittingPcTransaction
-                            ? 'Menyimpan ke pc_transactions...'
-                            : 'Simpan Transaksi & Lampirkan Struk ke Event'}
-                        </button>
-                      </form>
-                    )}
-
-                    {/* Right: Petty Cash Detail Transactions Table (`pc_transactions` for selected `event_id`) */}
-                    <div
-                      className={`lg:col-span-7 p-3.5 md:p-6 rounded-xl border min-w-0 ${surfaceCard}`}
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-                        <div>
-                          <h2 className="text-base font-bold font-display">
-                            Daftar Transaksi Event (Detail pc_transactions)
-                          </h2>
-                          <p className={`text-xs ${mutedText}`}>
-                            Menampilkan rincian struk untuk{' '}
-                            <strong>
-                              {activeEventBudget.event_name ||
-                                activeEventBudget.eventName}
-                            </strong>{' '}
-                            (Status:{' '}
-                            <strong>
-                              {activeEventBudget.is_completed
-                                ? 'Selesai'
-                                : 'Aktif'}
-                            </strong>
-                            ). Klik baris transaksi untuk melihat foto struk.
-                          </p>
-                        </div>
-                        <span className="text-xs font-mono text-emerald-500 font-semibold shrink-0">
-                          Total: {formatIDR(pettyCashSummary.totalSpent)}
-                        </span>
-                      </div>
-
-                      {activeEventExpenses.length === 0 ? (
-                        <div
-                          data-testid="petty-cash-empty-blank-slate"
-                          className="my-4 p-8 rounded-xl border border-dashed border-slate-700/60 text-center space-y-2"
-                        >
-                          <Receipt className="w-8 h-8 text-[#00B4D8] mx-auto opacity-80" />
-                          <p className="text-sm font-bold font-display">
-                            Belum Ada Transaksi pada Event Ini
-                          </p>
-                          <p className={`text-xs max-w-md mx-auto ${mutedText}`}>
-                            Tabel <code>pc_transactions</code> untuk event{' '}
-                            <strong>
-                              {activeEventBudget.event_name ||
-                                activeEventBudget.eventName}
-                            </strong>{' '}
-                            masih kosong. Unggah struk pengeluaran pada form di
-                            samping untuk menambahkan rincian transaksi.
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="overflow-x-auto w-full">
-                          <table
-                            data-testid="petty-cash-table"
-                            className="w-full text-left border-collapse text-xs min-w-[640px]"
-                          >
-                            <thead>
-                              <tr
-                                className={`border-b ${
-                                  isDark
-                                    ? 'border-slate-800 text-slate-400'
-                                    : 'border-slate-200 text-slate-600'
-                                }`}
-                              >
-                                <th className="py-2.5 px-2.5 font-semibold">
-                                  Tanggal Struk
-                                </th>
-                                <th className="py-2.5 px-2.5 font-semibold">
-                                  Merchant &amp; Kategori
-                                </th>
-                                <th className="py-2.5 px-2.5 font-semibold">
-                                  Submitted By
-                                </th>
-                                <th className="py-2.5 px-2.5 font-semibold text-right">
-                                  Nominal
-                                </th>
-                                <th className="py-2.5 px-2.5 font-semibold">
-                                  Foto Struk (receipt_url)
-                                </th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-slate-800/40">
-                              {activeEventExpenses.map((exp) => (
-                                <tr
-                                  key={exp.id}
-                                  data-testid={`petty-cash-row-${exp.id}`}
-                                  onClick={() => setSelectedReceiptDetail(exp)}
-                                  className="cursor-pointer hover:bg-slate-800/30 transition-colors"
-                                >
-                                  <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
-                                    {exp.receipt_date || exp.date}
-                                  </td>
-                                  <td className="py-2.5 px-2.5">
-                                    <p className="font-semibold">
-                                      {exp.merchant}
-                                    </p>
-                                    <p className={`text-[11px] ${mutedText}`}>
-                                      {exp.category}
-                                    </p>
-                                  </td>
-                                  <td className="py-2.5 px-2.5">
-                                    <p className="font-mono text-[11px] text-[#00B4D8]">
-                                      {exp.submitted_by || exp.submittedBy}
-                                    </p>
-                                  </td>
-                                  <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-semibold text-[#00B4D8] whitespace-nowrap">
-                                    {formatIDR(exp.amount)}
-                                  </td>
-                                  <td className="py-2.5 px-2.5 max-w-[170px]">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      {exp.receipt_url || exp.receiptDataUrl ? (
-                                        <img
-                                          src={
-                                            exp.receipt_url ||
-                                            exp.receiptDataUrl
-                                          }
-                                          alt={exp.receiptLabel}
-                                          referrerPolicy="no-referrer"
-                                          className="w-12 h-9 object-cover rounded border border-slate-700 shrink-0"
-                                        />
-                                      ) : (
-                                        <Receipt className="w-5 h-5 text-[#00B4D8] shrink-0" />
-                                      )}
-                                      <span
-                                        title={exp.receiptLabel}
-                                        className="text-[11px] font-mono text-emerald-500 underline truncate"
-                                      >
-                                        Lihat Struk
-                                      </span>
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                </>
-              )}
-            </div>
+            <PettyCashTab
+              currentUser={currentUser}
+              hasFullAccess={hasFullPettyCashAccess}
+              visibleEvents={visibleEventsList}
+              activeEvent={activeEventBudget}
+              activeExpenses={activeEventExpenses}
+              summary={pettyCashSummary}
+              isDark={isDark}
+              isExporting={isExporting}
+              isCompletingEvent={isCompletingPcEvent}
+              isSubmittingTransaction={isSubmittingPcTransaction}
+              onSelectEvent={(evId) => setSelectedEventId(evId)}
+              onOpenCreateEventModal={handleOpenCreatePcEventModal}
+              onMarkEventCompleted={handleMarkEventCompleted}
+              onDownloadExcel={handleDownloadPettyCashExcel}
+              onDownloadPdf={handleDownloadPettyCashPDF}
+              onSubmitExpense={handleSubmitPettyCashFromScanner}
+              onUpdateExpense={handleUpdatePettyCashTransaction}
+              onDeleteExpense={handleDeletePettyCashTransaction}
+              onSelectReceiptPreview={(rec) => setSelectedReceiptDetail(rec)}
+            />
           )}
 
           {/* =================================================================
@@ -8636,21 +8166,26 @@ export default function App() {
               </button>
             </div>
 
-            {/* Real Image Preview rendered from URL.createObjectURL(file) */}
+            {/* Real Image Preview rendered from Supabase Storage `petty_cash_receipts` or Object URL */}
             <div className="rounded-xl overflow-hidden border border-slate-700 bg-slate-950 flex flex-col items-center justify-center p-3">
-              {selectedReceiptDetail.receiptDataUrl ? (
+              {selectedReceiptDetail.receipt_url ||
+              selectedReceiptDetail.receiptDataUrl ? (
                 <img
-                  src={selectedReceiptDetail.receiptDataUrl}
+                  src={
+                    selectedReceiptDetail.receipt_url ||
+                    selectedReceiptDetail.receiptDataUrl
+                  }
                   alt={`Preview Struk ${selectedReceiptDetail.merchant}`}
                   data-testid="receipt-detail-modal-img"
-                  className="max-h-72 w-auto object-contain rounded-lg border border-slate-800"
+                  referrerPolicy="no-referrer"
+                  className="max-h-80 w-auto object-contain rounded-lg border border-slate-800"
                 />
               ) : (
                 <p className="text-xs text-slate-400 py-8">
                   Tidak ada gambar struk
                 </p>
               )}
-              <p className="text-[11px] font-mono text-emerald-400 mt-2">
+              <p className="text-[11px] font-mono text-emerald-400 mt-2 break-all text-center">
                 File: {selectedReceiptDetail.receiptLabel}
               </p>
             </div>
@@ -8671,12 +8206,31 @@ export default function App() {
               <div className="col-span-2">
                 <p className="text-slate-400 text-[11px]">Diinput Oleh</p>
                 <p className="text-slate-200 mt-0.5">
-                  {selectedReceiptDetail.submittedBy}
+                  {selectedReceiptDetail.submitted_by ||
+                    selectedReceiptDetail.submittedBy}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {(
+                selectedReceiptDetail.receipt_url ||
+                selectedReceiptDetail.receiptDataUrl ||
+                ''
+              ).startsWith('http') && (
+                <a
+                  href={
+                    selectedReceiptDetail.receipt_url ||
+                    selectedReceiptDetail.receiptDataUrl
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="px-3.5 py-2 rounded-xl text-xs font-semibold border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25 inline-flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Buka Foto Struk Asli</span>
+                </a>
+              )}
               <button
                 type="button"
                 onClick={() => setSelectedReceiptDetail(null)}
@@ -8689,155 +8243,34 @@ export default function App() {
         </div>
       )}
 
-      {/* MANDATORY "Deskripsi Pekerjaan Hari Ini" Modal on Clock-Out at ANY time (with max-h-[80vh] overflow-y-auto) */}
-      {isOvertimeModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Modal Wajib Deskripsi Pekerjaan Hari Ini"
-          data-testid="mandatory-overtime-modal"
-          className="no-print fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-sm"
-        >
-          <form
-            onSubmit={handleSaveMandatoryOvertimeNote}
-            className={`w-[calc(100vw-2rem)] sm:w-full max-w-md max-h-[88dvh] overflow-y-auto overflow-x-hidden rounded-2xl p-4 sm:p-6 space-y-4 ${surfaceCard}`}
-          >
-            <div className="flex items-center gap-2.5 text-[#00B4D8]">
-              <AlertTriangle className="w-5 h-5 shrink-0" />
-              <h3
-                id="overtime-modal-title"
-                className="text-base font-bold font-display"
-              >
-                Deskripsi Pekerjaan Hari Ini — WAJIB CLOCK-OUT
-              </h3>
-            </div>
+      {/* MANDATORY Photo Check-Out (Selfie + Real-Time GPS + Watermark + Deskripsi Pekerjaan Hari Ini) Modal */}
+      <PhotoCheckOutModal
+        isOpen={isOvertimeModalOpen}
+        onClose={() => setIsOvertimeModalOpen(false)}
+        staffName={currentUser.name}
+        role={currentUser.role}
+        divisionLabel={currentUser.divisionLabel || currentUser.division}
+        branch={currentUser.branch}
+        mode={activeCurrentUserCheckIn?.mode || selectedWorkMode}
+        checkOutTime={checkOutInputTime}
+        isOvertime={liveOvertimePreview.isOvertime}
+        overtimeHours={liveOvertimePreview.overtimeHours}
+        overtimeStartLabel={activeOvertimeStartLabel}
+        isWeekend={isTodayWeekendWib}
+        isDark={isDark}
+        isSubmitting={isSubmittingClockOut}
+        onConfirmClockOut={handleConfirmClockOutCapture}
+      />
 
-            <p className="text-xs text-slate-300 leading-relaxed">
-              Waktu Clock-Out Anda adalah{' '}
-              <strong className="font-mono text-[#00B4D8]">
-                {checkOutInputTime} WIB
-              </strong>
-              . Sesuai kebijakan operasional Futari, setiap karyawan{' '}
-              <strong>wajib</strong> mengisi{' '}
-              <strong>Deskripsi Pekerjaan Hari Ini</strong> sebelum menyelesaikan
-              Clock-Out agar otomatis tampil di Tabel Absensi &amp; Laporan PDF.
-              {liveOvertimePreview.isOvertime
-                ? ` Karena waktu Clock-Out >= ${activeOvertimeStartLabel} (${
-                    isTodayWeekendWib ? 'Weekend' : 'Weekday'
-                  }), durasi lembur dihitung mulai pukul ${activeOvertimeStartLabel} WIB.`
-                : ` Karena waktu Clock-Out sebelum ${activeOvertimeStartLabel} (${
-                    isTodayWeekendWib ? 'Weekend' : 'Weekday'
-                  }), status jam pulang adalah Reguler/Normal (Lembur 0 Jam).`}
-            </p>
+      {/* Side-by-Side Check-In vs Clock-Out Verification & Geolocation Audit Modal */}
+      <AttendanceAuditDetailModal
+        record={selectedAttendanceAuditLog}
+        onClose={() => setSelectedAttendanceAuditLog(null)}
+        isDark={isDark}
+      />
 
-            <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between text-xs font-mono tabular-nums">
-              <span>
-                Status:{' '}
-                {liveOvertimePreview.isOvertime
-                  ? 'Lembur Aktif'
-                  : 'Jam Kerja Normal'}
-              </span>
-              <span className="text-emerald-400 font-bold">
-                Lembur: {liveOvertimePreview.overtimeHours} Jam
-              </span>
-            </div>
-
-            <div>
-              <label
-                htmlFor="overtime-note-textarea"
-                className="block text-xs font-medium mb-1.5"
-              >
-                Deskripsi Pekerjaan Hari Ini (Wajib Diisi)
-              </label>
-              <textarea
-                id="overtime-note-textarea"
-                rows={3}
-                value={overtimeNoteInput}
-                onChange={(e) => setOvertimeNoteInput(e.target.value)}
-                placeholder="Contoh: Koordinasi produksi vendor Tech Summit JKT & finalisasi laporan harian..."
-                className="w-full px-3 py-2 rounded-lg text-xs bg-slate-950 border border-slate-700 text-white focus:outline-none focus:ring-2 focus:ring-[#00B4D8]"
-              />
-              {overtimeNoteError && (
-                <p className="text-xs text-rose-400 mt-1">{overtimeNoteError}</p>
-              )}
-            </div>
-
-            <div className="p-3.5 rounded-xl border border-slate-800 bg-slate-950/80 space-y-3 pb-safe">
-              <label
-                htmlFor="clock-out-photo-input"
-                className="block text-xs font-semibold text-center text-[#00B4D8]"
-              >
-                Foto Selfie Timestamp Clock-Out (Opsional — Tampil di PDF &amp; Excel)
-              </label>
-              <input
-                ref={clockOutFileInputRef}
-                id="clock-out-photo-input"
-                type="file"
-                accept="image/*"
-                capture="user"
-                onChange={(ev) => {
-                  const f = ev.target.files?.[0] || null;
-                  setClockOutPhotoFile(f);
-                  if (f) {
-                    setClockOutPhotoPreviewUrl(URL.createObjectURL(f));
-                  } else {
-                    setClockOutPhotoPreviewUrl('');
-                  }
-                }}
-                className="hidden"
-              />
-              <div className="flex flex-col items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  aria-label="Ambil Foto Selfie Clock-Out"
-                  data-testid="clock-out-shutter-btn"
-                  onClick={() => clockOutFileInputRef.current?.click()}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-gradient-to-b from-[#00B4D8] to-[#0277BD] text-white ring-4 ring-white/95 border-4 border-slate-950 shadow-[0_0_24px_rgba(0,180,216,0.6)] hover:scale-105 active:scale-95 transition-transform flex items-center justify-center cursor-pointer"
-                >
-                  <Camera className="w-7 h-7 sm:w-9 sm:h-9 stroke-[2.2]" />
-                </button>
-                <span className="text-[11px] font-semibold text-slate-300">
-                  {clockOutPhotoPreviewUrl
-                    ? 'Ketuk untuk Ambil Ulang Foto Clock-Out'
-                    : 'Ketuk Tombol Kamera untuk Ambil Foto'}
-                </span>
-              </div>
-              {clockOutPhotoPreviewUrl && (
-                <div className="flex justify-center pt-1">
-                  <img
-                    src={clockOutPhotoPreviewUrl}
-                    alt="Preview Foto Clock-Out"
-                    className="max-h-36 w-auto rounded-xl border border-slate-700 object-contain"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                disabled={isSubmittingClockOut}
-                onClick={() => setIsOvertimeModalOpen(false)}
-                className="px-4 py-2 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 disabled:opacity-50"
-              >
-                Batal
-              </button>
-              <button
-                type="submit"
-                disabled={isSubmittingClockOut}
-                className="px-4 py-2 rounded-lg text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50"
-              >
-                {isSubmittingClockOut
-                  ? 'Menyimpan Clock-Out...'
-                  : 'Simpan Deskripsi Pekerjaan & Clock-Out'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Create Master Event (`pc_events`) Modal (event_name, created_by, authorized_personnel JSONB emails) */}
-      {isBudgetModalOpen && (
+      {/* Create Master Event (`pc_events`) Modal — Super Approver Only (`event_name`, `created_by`, `authorized_personnel` JSONB, `approved_budget`) */}
+      {isBudgetModalOpen && hasFullPettyCashAccess && (
         <div
           role="dialog"
           aria-modal="true"
@@ -8854,17 +8287,16 @@ export default function App() {
                 id="budget-modal-title"
                 className="text-base font-bold font-display"
               >
-                Buat Event Baru (Master pc_events)
+                Buat Event Petty Cash Baru
               </h3>
             </div>
 
-            <p className="text-xs text-slate-300">
-              Tetapkan <strong>Nama Event (event_name)</strong> dan pilih
-              beberapa personel Futari untuk ditambahkan ke array{' '}
-              <code>authorized_personnel</code> (JSONB array of emails). Pembuat
-              event (<code>created_by</code>:{' '}
-              <strong className="text-[#00B4D8]">{currentUser.email}</strong>)
-              otomatis terdaftar.
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Tetapkan <strong>Nama Event</strong>, nominal{' '}
+              <strong>Dana Approval (IDR)</strong>, serta pilih PIC lapangan
+              (misal <strong>Mas Ferdy</strong> atau personel terkait) ke dalam
+              daftar <strong>Personel Diotorisasi</strong> agar mereka dapat
+              langsung memindai &amp; menginput struk pengeluaran event ini.
             </p>
 
             {/* Nama Event Input */}

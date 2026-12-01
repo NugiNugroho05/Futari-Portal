@@ -40,6 +40,7 @@ import {
   getSmokingSlotSpec,
   isPointInSmokingLounge,
   rankBreakSlots,
+  computeCircularVisitSlotOffset,
 } from '../utils/futariLogic';
 import { supabase } from '../supabaseClient';
 import {
@@ -641,10 +642,102 @@ function createPocketMattressBedGroup(): THREE.Group {
 }
 
 /**
+ * Generates a realistic high-resolution veined ivory / light-grey marble CanvasTexture
+ * with subtle stone tile seams and natural organic veining for office floors & corridors.
+ */
+function createMarbleFloorTexture(
+  repeatX: number,
+  repeatY: number,
+  warmTint: boolean = false
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    // Soft ivory / light-grey marble base
+    const baseGrad = ctx.createLinearGradient(0, 0, 512, 512);
+    baseGrad.addColorStop(0, warmTint ? '#f6f3ec' : '#f4f5f7');
+    baseGrad.addColorStop(0.5, warmTint ? '#ede8de' : '#eaedf2');
+    baseGrad.addColorStop(1, warmTint ? '#f5f1e8' : '#f2f4f8');
+    ctx.fillStyle = baseGrad;
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Soft cloudy mineral patches
+    for (let p = 0; p < 14; p++) {
+      const cx = ((p * 137) % 480) + 16;
+      const cy = ((p * 211) % 480) + 16;
+      const rad = 55 + ((p * 29) % 70);
+      const patch = ctx.createRadialGradient(cx, cy, 4, cx, cy, rad);
+      patch.addColorStop(
+        0,
+        p % 2 === 0 ? 'rgba(203, 213, 225, 0.22)' : 'rgba(255, 255, 255, 0.32)'
+      );
+      patch.addColorStop(1, 'rgba(241, 245, 249, 0)');
+      ctx.fillStyle = patch;
+      ctx.fillRect(0, 0, 512, 512);
+    }
+
+    // Organic diagonal marble veins (primary & secondary hairlines)
+    const veinConfigs = [
+      { x0: -20, y0: 70, x1: 532, y1: 240, alpha: 0.24, width: 2.4 },
+      { x0: -10, y0: 260, x1: 520, y1: 430, alpha: 0.2, width: 1.9 },
+      { x0: 90, y0: -20, x1: 390, y1: 532, alpha: 0.16, width: 1.5 },
+      { x0: 210, y0: -10, x1: 530, y1: 360, alpha: 0.18, width: 1.7 },
+      { x0: -20, y0: 410, x1: 330, y1: 530, alpha: 0.15, width: 1.3 },
+    ];
+    veinConfigs.forEach((v, idx) => {
+      ctx.save();
+      ctx.strokeStyle = warmTint
+        ? `rgba(168, 162, 158, ${v.alpha})`
+        : `rgba(148, 163, 184, ${v.alpha})`;
+      ctx.lineWidth = v.width;
+      ctx.beginPath();
+      ctx.moveTo(v.x0, v.y0);
+      const midX = (v.x0 + v.x1) / 2 + ((idx % 2 === 0 ? 1 : -1) * 28);
+      const midY = (v.y0 + v.y1) / 2 - 22;
+      ctx.quadraticCurveTo(midX, midY, v.x1, v.y1);
+      ctx.stroke();
+
+      // Secondary fine branching vein
+      ctx.strokeStyle = `rgba(180, 188, 200, ${v.alpha * 0.7})`;
+      ctx.lineWidth = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(midX - 18, midY + 8);
+      ctx.quadraticCurveTo(midX + 35, midY + 34, v.x1 - 45, v.y1 + 22);
+      ctx.stroke();
+      ctx.restore();
+    });
+
+    // Subtle large-format luxury stone tile grout grid (2x2 tiles per 512px texture)
+    ctx.strokeStyle = 'rgba(203, 213, 225, 0.48)';
+    ctx.lineWidth = 1.5;
+    [0, 256].forEach((pos) => {
+      ctx.beginPath();
+      ctx.moveTo(pos, 0);
+      ctx.lineTo(pos, 512);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, pos);
+      ctx.lineTo(512, pos);
+      ctx.stroke();
+    });
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * Builds the large 3D Dining Hall & Cafeteria ("RUANG MAKAN") pavilion located between
- * Jakarta HQ and Gedung Jawa (centerX = 17.5, centerZ = 7.4, width = 8.8, depth = 7.0),
- * complete with communal dining tables, chairs, food plates, soup bowls, drinks, pantry counter,
- * and floating architectural banner.
+ * Jakarta HQ and Gedung Jawa, with ivory marble flooring, direct West indoor corridor doorway,
+ * communal dining tables, chairs, food plates, drinks, and bright overhead lighting.
  */
 function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
   const group = new THREE.Group();
@@ -653,11 +746,11 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
   const width = DINING_HALL_LAYOUT.width;
   const depth = DINING_HALL_LAYOUT.maxZ - DINING_HALL_LAYOUT.minZ;
 
-  // 1. Dining Hall Raised Platform & Warm Terracotta/Wood Cafeteria Flooring
+  // 1. Dining Hall Raised Platform & Ivory Veined Marble Cafeteria Flooring
   const platformMat = new THREE.MeshStandardMaterial({
-    color: isDark ? 0x1e293b : 0x334155,
-    roughness: 0.6,
-    metalness: 0.15,
+    color: isDark ? 0x475569 : 0x94a3b8,
+    roughness: 0.45,
+    metalness: 0.12,
   });
   const platformMesh = new THREE.Mesh(
     new THREE.BoxGeometry(width, 0.3, depth),
@@ -667,9 +760,11 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
   platformMesh.receiveShadow = true;
   group.add(platformMesh);
 
+  const diningMarbleTex = createMarbleFloorTexture(3.2, 4.5, true);
   const woodFloorMat = new THREE.MeshStandardMaterial({
-    color: isDark ? 0x292524 : 0x44403c,
-    roughness: 0.65,
+    map: diningMarbleTex,
+    color: 0xffffff,
+    roughness: 0.27,
     metalness: 0.08,
   });
   const woodFloor = new THREE.Mesh(
@@ -722,7 +817,7 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
   backHeaderBar.position.set(centerX, 1.48, centerZ - depth / 2);
   group.add(backHeaderBar);
 
-  // Side glass partitions with wide open entryways toward Jakarta HQ (West) & Gedung Jawa (East)
+  // Side glass partitions with open West Indoor Corridor Doorway (Z in [1.75, 4.05]) & open South/East entryways
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0xfde68a,
     roughness: 0.18,
@@ -730,21 +825,48 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
     transparent: true,
     opacity: 0.32,
   });
-  ([-1, 1] as const).forEach((sideX) => {
-    const wallX = centerX + (sideX * width) / 2;
-    const sideGlass = new THREE.Mesh(
-      new THREE.BoxGeometry(0.08, 0.82, depth * 0.52),
+  // West wall (X = 13.1): leave open gap around Z = 2.88 for direct indoor corridor from Jakarta HQ
+  const westWallX = centerX - width / 2;
+  [
+    { zStart: -1.35, zEnd: 1.72 },
+    { zStart: 4.05, zEnd: 6.2 },
+  ].forEach(({ zStart, zEnd }) => {
+    const segLen = zEnd - zStart;
+    const segMidZ = (zStart + zEnd) / 2;
+    const wGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.82, segLen),
       glassMat
     );
-    sideGlass.position.set(wallX, 0.41, centerZ - depth * 0.22);
-    group.add(sideGlass);
-
-    const sideRail = new THREE.Mesh(
-      new THREE.BoxGeometry(0.11, 0.05, depth * 0.52),
+    wGlass.position.set(westWallX, 0.41, segMidZ);
+    group.add(wGlass);
+    const wRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.05, segLen),
       railFrameMat
     );
-    sideRail.position.set(wallX, 0.84, centerZ - depth * 0.22);
-    group.add(sideRail);
+    wRail.position.set(westWallX, 0.84, segMidZ);
+    group.add(wRail);
+  });
+
+  // East wall (X = 21.9): symmetrical open gap around Z = 2.88 for direct indoor corridor from Gedung Jawa
+  const eastWallX = centerX + width / 2;
+  [
+    { zStart: -1.35, zEnd: 1.72 },
+    { zStart: 4.05, zEnd: 6.2 },
+  ].forEach(({ zStart, zEnd }) => {
+    const segLen = zEnd - zStart;
+    const segMidZ = (zStart + zEnd) / 2;
+    const eGlass = new THREE.Mesh(
+      new THREE.BoxGeometry(0.08, 0.82, segLen),
+      glassMat
+    );
+    eGlass.position.set(eastWallX, 0.41, segMidZ);
+    group.add(eGlass);
+    const eRail = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.05, segLen),
+      railFrameMat
+    );
+    eRail.position.set(eastWallX, 0.84, segMidZ);
+    group.add(eRail);
   });
 
   // 3. Pantry & Buffet Counter along the Back Wall (Z = 4.55)
@@ -930,7 +1052,7 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
     [centerX - width / 2 + 0.5, centerZ + depth / 2 - 0.45],
     [centerX + width / 2 - 0.5, centerZ + depth / 2 - 0.45],
     [19.65, 1.25],
-    [19.65, 2.45],
+    [19.65, 0.15],
     [centerX - width / 2 + 0.5, 4.6],
     [centerX + width / 2 - 0.5, 4.6],
   ].forEach(([px, pz]) => {
@@ -949,10 +1071,14 @@ function createDiningHallZoneGroup(isDark: boolean): THREE.Group {
   diningBanner.position.set(centerX, 2.75, centerZ - depth / 2);
   group.add(diningBanner);
 
-  // Warm ambient cafeteria point light
-  const diningWarmLight = new THREE.PointLight(0xfbbf24, 1.2, 16);
-  diningWarmLight.position.set(centerX, 4.5, centerZ);
-  group.add(diningWarmLight);
+  // Warm bright cafeteria overhead lights (North & South halves)
+  const diningWarmLightNorth = new THREE.PointLight(0xfffbeb, 1.35, 18);
+  diningWarmLightNorth.position.set(centerX, 4.6, 2.2);
+  group.add(diningWarmLightNorth);
+
+  const diningWarmLightSouth = new THREE.PointLight(0xfde68a, 1.35, 18);
+  diningWarmLightSouth.position.set(centerX, 4.6, 7.6);
+  group.add(diningWarmLightSouth);
 
   return group;
 }
@@ -994,16 +1120,18 @@ function createFlatArrowGeometry(): THREE.ShapeGeometry {
  *  - Jakarta HQ Exit Door (4.2, 9.8) -> walkway along Z = 10.55 -> Ruang Makan west entrance (X = 13.1)
  *  - Gedung Jawa doors -> walkway along Z = 9.75 -> Ruang Makan east entrance (X = 22.0)
  */
-function createWalkwayGroup(isDark: boolean): THREE.Group {
+function createWalkwayGroup(_isDark: boolean): THREE.Group {
   const group = new THREE.Group();
+  const walkwayMarbleTex = createMarbleFloorTexture(3.0, 1.5, false);
   const slabMat = new THREE.MeshStandardMaterial({
-    color: isDark ? 0x334155 : 0x94a3b8,
-    roughness: 0.72,
-    metalness: 0.1,
+    map: walkwayMarbleTex,
+    color: 0xf8fafc,
+    roughness: 0.3,
+    metalness: 0.08,
   });
   const curbMat = new THREE.MeshStandardMaterial({
-    color: 0xf1f5f9,
-    roughness: 0.5,
+    color: 0xe2e8f0,
+    roughness: 0.4,
   });
   const arrowMat = new THREE.MeshBasicMaterial({
     color: 0xf59e0b,
@@ -1059,7 +1187,7 @@ function createWalkwayGroup(isDark: boolean): THREE.Group {
       const arrow = new THREE.Mesh(arrowGeo, arrowMat);
       arrow.rotation.order = 'YXZ';
       arrow.rotation.set(-Math.PI / 2, heading, 0);
-      arrow.position.set(x1 + (x2 - x1) * t, 0.05, z1 + (z2 - z1) * t);
+      arrow.position.set(x1 + (x2 - x1) * t, 0.055, z1 + (z2 - z1) * t);
       group.add(arrow);
     }
   };
@@ -1089,22 +1217,61 @@ function createWalkwayGroup(isDark: boolean): THREE.Group {
     group.add(board);
   };
 
-  // --- Jakarta HQ: Exit Door -> Ruang Makan ---
-  addSlab(3.5, 10.55, 13.1, 10.55, 1.6);
-  addArrows(5.0, 10.55, 12.4, 10.55, 1.4);
-  addSignPost(7.2, 9.55, '→ RUANG MAKAN / CAFETERIA', 'Ikuti jalur koridor', '#f59e0b');
-  addSignPost(12.3, 9.55, 'RUANG MAKAN →', 'Pintu masuk Cafeteria', '#f59e0b');
-  addSignPost(5.0, 11.5, '↓ SMOKING LOUNGE', 'Teras Exit Door HQ', '#94a3b8');
+  const parapetMat = new THREE.MeshStandardMaterial({
+    color: 0xf8fafc,
+    roughness: 0.38,
+    metalness: 0.08,
+  });
+  const corridorRoofMat = new THREE.MeshStandardMaterial({
+    color: 0xe0f2fe,
+    roughness: 0.18,
+    metalness: 0.2,
+    transparent: true,
+    opacity: 0.28,
+  });
 
-  // --- Gedung Jawa: Entrance / Exit doors -> Ruang Makan ---
-  addSlab(22.0, 9.75, 34.2, 9.75, 1.6);
-  addSlab(30.2, 5.4, 30.2, 9.75, 1.6);
-  addSlab(25.8, 5.4, 25.8, 9.75, 1.6);
-  addArrows(29.6, 9.75, 22.8, 9.75, 1.4);
-  addArrows(30.2, 5.9, 30.2, 9.2, 1.3);
-  addArrows(25.8, 5.9, 25.8, 9.2, 1.3);
-  addSignPost(27.9, 8.85, '← RUANG MAKAN / CAFETERIA', 'Ikuti jalur koridor', '#f59e0b');
-  addSignPost(32.4, 10.6, '↓ SMOKING LOUNGE', 'Teras Gedung Jawa', '#94a3b8');
+  const addEnclosedCorridorBridge = (xStart: number, xEnd: number, zCenter: number) => {
+    const cx = (xStart + xEnd) / 2;
+    const len = Math.abs(xEnd - xStart);
+    const wallH = 1.75;
+    ([-1, 1] as const).forEach((side) => {
+      const sideWall = new THREE.Mesh(
+        new THREE.BoxGeometry(len, wallH, 0.16),
+        parapetMat
+      );
+      sideWall.position.set(cx, wallH / 2, zCenter + side * 1.12);
+      sideWall.castShadow = true;
+      group.add(sideWall);
+    });
+    const glassCanopy = new THREE.Mesh(
+      new THREE.BoxGeometry(len + 0.1, 0.05, 2.38),
+      corridorRoofMat
+    );
+    glassCanopy.position.set(cx, wallH + 0.02, zCenter);
+    group.add(glassCanopy);
+  };
+
+  // --- 1A. ENCLOSED INDOOR CORRIDOR: Jakarta HQ East Wall (X=12.4) -> Ruang Makan West Side (X=13.1) at Z = 2.88 ---
+  addSlab(11.9, 2.88, 13.45, 2.88, 2.18);
+  addEnclosedCorridorBridge(12.28, 13.18, 2.88);
+  addArrows(11.75, 2.88, 13.35, 2.88, 0.8);
+
+  // --- 1B. ENCLOSED INDOOR CORRIDOR: Jawa Hub West Wall (X=22.2) -> Ruang Makan East Side (X=21.9) at Z = 2.88 ---
+  addSlab(21.55, 2.88, 23.05, 2.88, 2.18);
+  addEnclosedCorridorBridge(21.82, 22.32, 2.88);
+  addArrows(22.9, 2.88, 21.65, 2.88, 0.65);
+
+  // --- 2A. STRAIGHT MARBLE WALKWAY: Jakarta HQ Exit Door (4.2, 9.8) -> Smoking Lounge (4.2, 11.75) ---
+  addSlab(4.2, 9.75, 4.2, 11.8, 2.2);
+  addSlab(-0.1, 11.25, 8.5, 11.25, 1.05);
+  addArrows(4.2, 10.15, 4.2, 11.45, 0.65);
+  addSignPost(1.9, 10.65, '↓ SMOKING LOUNGE', 'Jalur Lurus Exit Door HQ', '#00B4D8');
+
+  // --- 2B. STRAIGHT MARBLE WALKWAY: Gedung Jawa Exit Door (30.2, 5.2) -> Smoking Lounge (30.2, 7.15) ---
+  addSlab(30.2, 5.15, 30.2, 7.2, 2.2);
+  addSlab(26.1, 6.65, 34.3, 6.65, 1.05);
+  addArrows(30.2, 5.55, 30.2, 6.85, 0.65);
+  addSignPost(32.5, 6.05, '↓ SMOKING LOUNGE', 'Jalur Lurus Exit Jawa', '#00B4D8');
 
   return group;
 }
@@ -1209,17 +1376,20 @@ function createSmokingLoungeGroup(isDark: boolean, isBandung: boolean): THREE.Gr
     group.add(dish);
   }
 
-  // Potted plants at corners
+  // Potted plants at back corners (clear of front walkway approach)
   [
-    [spec.minX + 0.4, spec.minZ + 0.4],
-    [spec.maxX - 0.4, spec.minZ + 0.4],
-    [spec.minX + 0.4, spec.maxZ - 0.4],
-    [spec.maxX - 0.4, spec.maxZ - 0.4],
+    [spec.minX + 0.38, spec.maxZ - 0.38],
+    [spec.maxX - 0.38, spec.maxZ - 0.38],
   ].forEach(([px, pz]) => {
     const plant = createIndoorPlantGroup('#22c55e');
     plant.position.set(px, 0.03, pz);
     group.add(plant);
   });
+
+  // Warm overhead patio light so Smoking Lounge stays clear and bright at night
+  const loungePatioLight = new THREE.PointLight(0xfffbeb, 1.35, 15);
+  loungePatioLight.position.set(cx, 3.8, cz);
+  group.add(loungePatioLight);
 
   const label = createArchitecturalLabelSprite(
     'SMOKING LOUNGE',
@@ -1294,15 +1464,55 @@ export function buildCorridorWaypoints(
     const aisleZ = diningAisleZ(sz);
     pushUnique(sx, aisleZ);
     pushUnique(DH.laneX, aisleZ);
-    pushUnique(DH.laneX, DH.entranceZ);
+    pushUnique(DH.laneX, 9.45);
   };
 
   const appendEnterDiningHall = (ex: number, ez: number) => {
     const aisleZ = diningAisleZ(ez);
-    pushUnique(DH.laneX, DH.entranceZ);
+    pushUnique(DH.laneX, 9.45);
     pushUnique(DH.laneX, aisleZ);
     pushUnique(ex, aisleZ);
     pushUnique(ex, ez);
+  };
+
+  // Direct West Indoor Corridor Bridge between Jakarta HQ (X=12.4, Z=2.88) and Ruang Makan (X=13.1, Z=2.9)
+  const JKT_CAFETERIA_DOOR_Z = 2.88;
+  const JKT_EAST_CORRIDOR_X = 11.45;
+  const appendEnterDiningHallFromJktIndoor = (ex: number, ez: number) => {
+    const aisleZ = diningAisleZ(ez);
+    pushUnique(13.25, 2.9);
+    pushUnique(DH.laneX, 2.9);
+    pushUnique(DH.laneX, aisleZ);
+    pushUnique(ex, aisleZ);
+    pushUnique(ex, ez);
+  };
+
+  const appendLeaveDiningHallToJktIndoor = (sx: number, sz: number) => {
+    const aisleZ = diningAisleZ(sz);
+    pushUnique(sx, aisleZ);
+    pushUnique(DH.laneX, aisleZ);
+    pushUnique(DH.laneX, 2.9);
+    pushUnique(13.25, 2.9);
+  };
+
+  // Direct East Indoor Corridor Bridge between Gedung Jawa (X=22.2, Z=2.88) and Ruang Makan (X=21.9, Z=2.9)
+  const JAWA_CAFETERIA_DOOR_Z = 2.88;
+  const JAWA_WEST_CORRIDOR_X = 22.8;
+  const appendEnterDiningHallFromJawaIndoor = (ex: number, ez: number) => {
+    const aisleZ = diningAisleZ(ez);
+    pushUnique(21.75, 2.9);
+    pushUnique(DH.laneX, 2.9);
+    pushUnique(DH.laneX, aisleZ);
+    pushUnique(ex, aisleZ);
+    pushUnique(ex, ez);
+  };
+
+  const appendLeaveDiningHallToJawaIndoor = (sx: number, sz: number) => {
+    const aisleZ = diningAisleZ(sz);
+    pushUnique(sx, aisleZ);
+    pushUnique(DH.laneX, aisleZ);
+    pushUnique(DH.laneX, 2.9);
+    pushUnique(21.75, 2.9);
   };
 
   // ---- Smoking Lounge (2 rows x 5 slots): back-row slots are reached through the gap lane between columns ----
@@ -1329,11 +1539,8 @@ export function buildCorridorWaypoints(
 
   if (isBandung) {
     // Gedung Jawa interior bounds: X in [22.3, 33.7], Z in [-5.1, 4.85]
-    // Entrance Door at (25.8, 5.2), Exit Door at (30.2, 5.2), indoor south aisle Z = 3.65
-    // Connecting walkway: Exit Door (30.2) -> Z = 9.75 -> West to Ruang Makan (X = 22.5)
-    const jawaDoorThresholdZ = 3.65;
-    const WALK_Z = 9.75;
-    const HALL_EAST_X = 22.5;
+    // Entrance Door at (25.8, 5.2), Exit Door at (30.2, 5.2), West Indoor Cafeteria Door at (22.2, 2.88)
+    const jawaDoorThresholdZ = 3.78;
     const isInsideJawa = (x: number, z: number) =>
       x >= 22.3 && x <= 33.7 && z >= -5.1 && z <= 4.85;
 
@@ -1341,23 +1548,31 @@ export function buildCorridorWaypoints(
     const endOutside = !isInsideJawa(endX, endZ);
 
     if (startOutside && !endOutside) {
+      // Returning from Ruang Makan directly through Jawa Hub's West Indoor Cafeteria Corridor!
+      if (isInDiningHall(startX, startZ)) {
+        appendLeaveDiningHallToJawaIndoor(startX, startZ);
+        pushUnique(22.25, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(JAWA_WEST_CORRIDOR_X, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(JAWA_WEST_CORRIDOR_X, jawaDoorThresholdZ);
+        pushUnique(endX, jawaDoorThresholdZ);
+        pushUnique(endX, endZ);
+        return pts;
+      }
+
+      // Returning from Smoking Lounge straight through Exit Door (30.2, 5.2)
       if (isInLounge(startX, startZ)) {
         appendLeaveLounge(startX, startZ);
-        pushUnique(30.2, WALK_Z);
-        pushUnique(30.2, 5.85);
+        pushUnique(30.2, lounge.walkZ);
+        pushUnique(30.2, 5.35);
         pushUnique(30.2, jawaDoorThresholdZ);
         pushUnique(endX, jawaDoorThresholdZ);
         pushUnique(endX, endZ);
         return pts;
       }
-      if (isInDiningHall(startX, startZ)) {
-        appendLeaveDiningHall(startX, startZ);
-        pushUnique(HALL_EAST_X, WALK_Z);
-        pushUnique(25.8, WALK_Z);
-        pushUnique(25.8, 6.1);
-      } else if (startZ > 5.3) {
+
+      if (startZ > 5.25) {
         const doorX = startX > 28.0 ? 30.2 : 25.8;
-        pushUnique(doorX, 5.85);
+        pushUnique(doorX, 5.55);
         pushUnique(doorX, jawaDoorThresholdZ);
         pushUnique(endX, jawaDoorThresholdZ);
         pushUnique(endX, endZ);
@@ -1370,17 +1585,22 @@ export function buildCorridorWaypoints(
     }
 
     if (!startOutside && endOutside) {
-      pushUnique(startX, jawaDoorThresholdZ);
-      pushUnique(30.2, jawaDoorThresholdZ);
-      pushUnique(30.2, 5.95);
+      // Walking from Jawa Hub Desk directly indoors to Ruang Makan / Cafeteria via West Corridor Bridge!
       if (isInDiningHall(endX, endZ)) {
-        pushUnique(30.2, WALK_Z);
-        pushUnique(HALL_EAST_X, WALK_Z);
-        appendEnterDiningHall(endX, endZ);
+        pushUnique(startX, jawaDoorThresholdZ);
+        pushUnique(JAWA_WEST_CORRIDOR_X, jawaDoorThresholdZ);
+        pushUnique(JAWA_WEST_CORRIDOR_X, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(22.25, JAWA_CAFETERIA_DOOR_Z);
+        appendEnterDiningHallFromJawaIndoor(endX, endZ);
         return pts;
       }
+
+      // Walking OUT from Jawa Hub Desk -> Exit Door (30.2, 5.2) -> Straight Marble Walkway -> Smoking Lounge
+      pushUnique(startX, jawaDoorThresholdZ);
+      pushUnique(30.2, jawaDoorThresholdZ);
+      pushUnique(30.2, 5.35);
       if (isInLounge(endX, endZ)) {
-        pushUnique(30.2, WALK_Z);
+        pushUnique(30.2, lounge.walkZ);
         appendEnterLounge(endX, endZ);
         return pts;
       }
@@ -1389,23 +1609,43 @@ export function buildCorridorWaypoints(
     }
 
     if (startOutside && endOutside) {
+      // Moving between Ruang Makan and Jawa Hub Smoking Lounge via indoor corridor + Exit Door
       const startInHall = isInDiningHall(startX, startZ);
-      if (isInLounge(startX, startZ)) {
-        appendLeaveLounge(startX, startZ);
-      } else if (startInHall) {
-        appendLeaveDiningHall(startX, startZ);
-      }
-      if (isInDiningHall(endX, endZ)) {
-        pushUnique(HALL_EAST_X, WALK_Z);
-        appendEnterDiningHall(endX, endZ);
-        return pts;
-      }
-      if (isInLounge(endX, endZ)) {
-        if (startInHall) pushUnique(HALL_EAST_X, WALK_Z);
+      if (startInHall && isInLounge(endX, endZ)) {
+        appendLeaveDiningHallToJawaIndoor(startX, startZ);
+        pushUnique(22.25, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(JAWA_WEST_CORRIDOR_X, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(JAWA_WEST_CORRIDOR_X, jawaDoorThresholdZ);
+        pushUnique(30.2, jawaDoorThresholdZ);
+        pushUnique(30.2, 5.35);
+        pushUnique(30.2, lounge.walkZ);
         appendEnterLounge(endX, endZ);
         return pts;
       }
-      if (startInHall) pushUnique(HALL_EAST_X, WALK_Z);
+      if (isInLounge(startX, startZ) && isInDiningHall(endX, endZ)) {
+        appendLeaveLounge(startX, startZ);
+        pushUnique(30.2, lounge.walkZ);
+        pushUnique(30.2, 5.35);
+        pushUnique(30.2, jawaDoorThresholdZ);
+        pushUnique(JAWA_WEST_CORRIDOR_X, jawaDoorThresholdZ);
+        pushUnique(JAWA_WEST_CORRIDOR_X, JAWA_CAFETERIA_DOOR_Z);
+        pushUnique(22.25, JAWA_CAFETERIA_DOOR_Z);
+        appendEnterDiningHallFromJawaIndoor(endX, endZ);
+        return pts;
+      }
+      if (isInLounge(startX, startZ)) {
+        appendLeaveLounge(startX, startZ);
+      } else if (startInHall) {
+        appendLeaveDiningHallToJawaIndoor(startX, startZ);
+      }
+      if (isInDiningHall(endX, endZ)) {
+        appendEnterDiningHallFromJawaIndoor(endX, endZ);
+        return pts;
+      }
+      if (isInLounge(endX, endZ)) {
+        appendEnterLounge(endX, endZ);
+        return pts;
+      }
       pushUnique(endX, endZ);
       return pts;
     }
@@ -1418,25 +1658,13 @@ export function buildCorridorWaypoints(
   }
 
   // Jakarta HQ interior bounds: X in [-12.1, +12.1], Z in [-9.4, +9.3]
-  // Entrance Door (-4.2, 9.8), Exit Door (+4.2, 9.8)
-  // Connecting walkway: Exit Door (4.2) -> Z = 10.55 -> East to Ruang Makan west entrance (X = 13.0)
+  // Entrance Door (-4.2, 9.8), Exit Door (+4.2, 9.8), East Cafeteria Indoor Door (+12.4, 2.88)
   const SPINE_X = -3.85;
   const LOBBY_Z = 8.35;
-  const WALK_Z = 10.55;
-  const HALL_WEST_X = 13.0;
-
-  const walkwayToHall = () => {
-    pushUnique(HALL_WEST_X, WALK_Z);
-    pushUnique(DH.laneX, WALK_Z);
-  };
-  const hallToWalkway = () => {
-    pushUnique(DH.laneX, WALK_Z);
-    pushUnique(HALL_WEST_X, WALK_Z);
-  };
 
   const getRoomAisleZ = (z: number): number => {
     if (z < -2.4) return -2.75;
-    if (z < 2.6) return 2.75;
+    if (z < 2.6) return 2.85;
     return LOBBY_Z;
   };
 
@@ -1447,16 +1675,25 @@ export function buildCorridorWaypoints(
   const endOutside = !isInsideJkt(endX, endZ);
 
   if (startOutside && !endOutside) {
-    // Entering Jakarta HQ from Entrance/Exit Door, Smoking Lounge, or Ruang Makan
     const targetAisleZ = getRoomAisleZ(endZ);
+    // Returning from Ruang Makan directly through the East Indoor Cafeteria Corridor!
+    if (isInDiningHall(startX, startZ)) {
+      appendLeaveDiningHallToJktIndoor(startX, startZ);
+      pushUnique(12.35, JKT_CAFETERIA_DOOR_Z);
+      pushUnique(JKT_EAST_CORRIDOR_X, JKT_CAFETERIA_DOOR_Z);
+      if (Math.abs(targetAisleZ - JKT_CAFETERIA_DOOR_Z) > 0.2) {
+        pushUnique(JKT_EAST_CORRIDOR_X, targetAisleZ);
+      }
+      pushUnique(endX, targetAisleZ);
+      pushUnique(endX, endZ);
+      return pts;
+    }
+
+    // Returning from Smoking Lounge straight through Exit Door (X = 4.2)
     if (isInLounge(startX, startZ)) {
       appendLeaveLounge(startX, startZ);
-      pushUnique(4.2, WALK_Z);
-      pushUnique(4.2, LOBBY_Z);
-    } else if (isInDiningHall(startX, startZ)) {
-      appendLeaveDiningHall(startX, startZ);
-      hallToWalkway();
-      pushUnique(4.2, WALK_Z);
+      pushUnique(4.2, lounge.walkZ);
+      pushUnique(4.2, 9.95);
       pushUnique(4.2, LOBBY_Z);
     } else {
       const doorX = startX < 0 ? -4.2 : 4.2;
@@ -1475,21 +1712,29 @@ export function buildCorridorWaypoints(
   }
 
   if (!startOutside && endOutside) {
-    // Walking OUT from Desk -> Exit Door (4.2, 9.8) -> Walkway -> Ruang Makan or Smoking Lounge
     const startAisleZ = getRoomAisleZ(startZ);
+    // Walking from Jakarta HQ Desk directly indoors to Ruang Makan / Cafeteria via East Corridor Bridge!
+    if (isInDiningHall(endX, endZ)) {
+      pushUnique(startX, startAisleZ);
+      if (Math.abs(startAisleZ - JKT_CAFETERIA_DOOR_Z) > 0.2) {
+        pushUnique(JKT_EAST_CORRIDOR_X, startAisleZ);
+        pushUnique(JKT_EAST_CORRIDOR_X, JKT_CAFETERIA_DOOR_Z);
+      }
+      pushUnique(12.35, JKT_CAFETERIA_DOOR_Z);
+      appendEnterDiningHallFromJktIndoor(endX, endZ);
+      return pts;
+    }
+
+    // Walking OUT from Desk -> Exit Door (4.2, 9.8) -> Straight Walkway -> Smoking Lounge
     pushUnique(startX, startAisleZ);
     if (Math.abs(startAisleZ - LOBBY_Z) > 0.2) {
       pushUnique(SPINE_X, startAisleZ);
       pushUnique(SPINE_X, LOBBY_Z);
     }
     pushUnique(4.2, LOBBY_Z);
-    pushUnique(4.2, WALK_Z);
-    if (isInDiningHall(endX, endZ)) {
-      walkwayToHall();
-      appendEnterDiningHall(endX, endZ);
-      return pts;
-    }
+    pushUnique(4.2, 9.95);
     if (isInLounge(endX, endZ)) {
+      pushUnique(4.2, lounge.walkZ);
       appendEnterLounge(endX, endZ);
       return pts;
     }
@@ -1498,16 +1743,32 @@ export function buildCorridorWaypoints(
   }
 
   if (startOutside && endOutside) {
-    // Moving directly between Ruang Makan, Walkway and Smoking Lounge
+    // Moving between Ruang Makan and Jakarta HQ Smoking Lounge via indoor corridor + Exit Door
     const startInHall = isInDiningHall(startX, startZ);
+    if (startInHall && isInLounge(endX, endZ)) {
+      appendLeaveDiningHallToJktIndoor(startX, startZ);
+      pushUnique(JKT_EAST_CORRIDOR_X, JKT_CAFETERIA_DOOR_Z);
+      pushUnique(JKT_EAST_CORRIDOR_X, LOBBY_Z);
+      pushUnique(4.2, LOBBY_Z);
+      pushUnique(4.2, lounge.walkZ);
+      appendEnterLounge(endX, endZ);
+      return pts;
+    }
+    if (isInLounge(startX, startZ) && isInDiningHall(endX, endZ)) {
+      appendLeaveLounge(startX, startZ);
+      pushUnique(4.2, lounge.walkZ);
+      pushUnique(4.2, LOBBY_Z);
+      pushUnique(JKT_EAST_CORRIDOR_X, LOBBY_Z);
+      pushUnique(JKT_EAST_CORRIDOR_X, JKT_CAFETERIA_DOOR_Z);
+      appendEnterDiningHallFromJktIndoor(endX, endZ);
+      return pts;
+    }
     if (isInLounge(startX, startZ)) {
       appendLeaveLounge(startX, startZ);
     } else if (startInHall) {
       appendLeaveDiningHall(startX, startZ);
-      hallToWalkway();
     }
     if (isInDiningHall(endX, endZ)) {
-      walkwayToHall();
       appendEnterDiningHall(endX, endZ);
       return pts;
     }
@@ -3127,21 +3388,127 @@ function buildBuildingPerimeterWallsWithDoors(
   backWall.position.set(spec.centerX, wallY, backZ);
   group.add(backWall);
 
-  // 2. Left Wall (-X): Continuous white BoxGeometry wall
-  const leftWall = new THREE.Mesh(
-    new THREE.BoxGeometry(t, h, spec.depth),
-    wallMat
-  );
-  leftWall.position.set(minX, wallY, spec.centerZ);
-  group.add(leftWall);
+  // 2. Left Wall (-X): On Gedung Jawa (BANDUNG_BRANCH), open a symmetrical Indoor Corridor Doorway at Z = 2.88 leading directly into RUANG MAKAN
+  if (spec.id === 'BANDUNG_BRANCH') {
+    const westDoorZ = 2.88;
+    const westDoorW = 2.25;
+    const zGapStart = westDoorZ - westDoorW / 2;
+    const zGapEnd = westDoorZ + westDoorW / 2;
+    [
+      { z0: backZ, z1: zGapStart },
+      { z0: zGapEnd, z1: frontZ },
+    ].forEach(({ z0, z1 }) => {
+      const segLen = z1 - z0;
+      if (segLen > 0.1) {
+        const segWall = new THREE.Mesh(
+          new THREE.BoxGeometry(t, h, segLen),
+          wallMat
+        );
+        segWall.position.set(minX, wallY, (z0 + z1) / 2);
+        group.add(segWall);
+      }
+    });
 
-  // 3. Right Wall (+X): Continuous white BoxGeometry wall
-  const rightWall = new THREE.Mesh(
-    new THREE.BoxGeometry(t, h, spec.depth),
-    wallMat
-  );
-  rightWall.position.set(maxX, wallY, spec.centerZ);
-  group.add(rightWall);
+    const westJambGeo = new THREE.BoxGeometry(t + 0.12, h + 0.18, 0.18);
+    const northJamb = new THREE.Mesh(westJambGeo, doorFrameMat);
+    northJamb.position.set(minX, wallY + 0.05, zGapStart);
+    group.add(northJamb);
+
+    const southJamb = new THREE.Mesh(westJambGeo, doorFrameMat);
+    southJamb.position.set(minX, wallY + 0.05, zGapEnd);
+    group.add(southJamb);
+
+    const westPadMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.4,
+      roughness: 0.32,
+    });
+    const westPad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.05, westDoorW - 0.15),
+      westPadMat
+    );
+    westPad.position.set(minX, 0.03, westDoorZ);
+    group.add(westPad);
+
+    const westSign = createArchitecturalLabelSprite(
+      '← PINTU CAFETERIA',
+      'Koridor Langsung Ruang Makan',
+      '#f59e0b',
+      2.6,
+      0.58
+    );
+    westSign.position.set(minX, h + 0.55, westDoorZ);
+    group.add(westSign);
+  } else {
+    const leftWall = new THREE.Mesh(
+      new THREE.BoxGeometry(t, h, spec.depth),
+      wallMat
+    );
+    leftWall.position.set(minX, wallY, spec.centerZ);
+    group.add(leftWall);
+  }
+
+  // 3. Right Wall (+X): On Jakarta HQ, open a framed Indoor Corridor Doorway at Z = 2.88 leading directly into RUANG MAKAN / CAFETERIA
+  if (spec.id === 'JAKARTA_HQ') {
+    const eastDoorZ = 2.88;
+    const eastDoorW = 2.25;
+    const zGapStart = eastDoorZ - eastDoorW / 2;
+    const zGapEnd = eastDoorZ + eastDoorW / 2;
+    [
+      { z0: backZ, z1: zGapStart },
+      { z0: zGapEnd, z1: frontZ },
+    ].forEach(({ z0, z1 }) => {
+      const segLen = z1 - z0;
+      if (segLen > 0.1) {
+        const segWall = new THREE.Mesh(
+          new THREE.BoxGeometry(t, h, segLen),
+          wallMat
+        );
+        segWall.position.set(maxX, wallY, (z0 + z1) / 2);
+        group.add(segWall);
+      }
+    });
+
+    const eastJambGeo = new THREE.BoxGeometry(t + 0.12, h + 0.18, 0.18);
+    const northJamb = new THREE.Mesh(eastJambGeo, doorFrameMat);
+    northJamb.position.set(maxX, wallY + 0.05, zGapStart);
+    group.add(northJamb);
+
+    const southJamb = new THREE.Mesh(eastJambGeo, doorFrameMat);
+    southJamb.position.set(maxX, wallY + 0.05, zGapEnd);
+    group.add(southJamb);
+
+    const eastPadMat = new THREE.MeshStandardMaterial({
+      color: 0xf59e0b,
+      emissive: 0xd97706,
+      emissiveIntensity: 0.4,
+      roughness: 0.32,
+    });
+    const eastPad = new THREE.Mesh(
+      new THREE.BoxGeometry(0.95, 0.05, eastDoorW - 0.15),
+      eastPadMat
+    );
+    eastPad.position.set(maxX, 0.03, eastDoorZ);
+    group.add(eastPad);
+
+    const eastSign = createArchitecturalLabelSprite(
+      'PINTU CAFETERIA →',
+      'Koridor Langsung Ruang Makan',
+      '#f59e0b',
+      2.6,
+      0.58
+    );
+    eastSign.position.set(maxX, h + 0.55, eastDoorZ);
+    group.add(eastSign);
+  } else {
+    const rightWall = new THREE.Mesh(
+      new THREE.BoxGeometry(t, h, spec.depth),
+      wallMat
+    );
+    rightWall.position.set(maxX, wallY, spec.centerZ);
+    group.add(rightWall);
+  }
 
   // 4. Front Wall (+Z): Segmented around Entrance Door and Exit Door gaps
   const doors = [spec.entranceDoor, spec.exitDoor].sort((a, b) => a.x - b.x);
@@ -3481,12 +3848,9 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
           if (!emailKey) return;
 
           const hasClockOutTime =
-            (updatedRow.clock_out_time !== null &&
-              updatedRow.clock_out_time !== undefined &&
-              String(updatedRow.clock_out_time).trim() !== '') ||
-            (updatedRow.check_out_time !== null &&
-              updatedRow.check_out_time !== undefined &&
-              String(updatedRow.check_out_time).trim() !== '');
+            updatedRow.clock_out_time !== null &&
+            updatedRow.clock_out_time !== undefined &&
+            String(updatedRow.clock_out_time).trim() !== '';
 
           if (hasClockOutTime || !isAttendanceRowActiveForToday(updatedRow)) {
             const matchedStaff = staffRef.current.find(
@@ -3832,24 +4196,54 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     dirLight.shadow.bias = -0.0008;
     scene.add(dirLight);
 
-    const jktIndoorLight = new THREE.PointLight(0x38bdf8, 1.45, 36);
+    const jktIndoorLight = new THREE.PointLight(0xfffbeb, 1.25, 36);
     jktIndoorLight.position.set(0, 8.5, 0);
     scene.add(jktIndoorLight);
 
-    const jktWarmLight = new THREE.PointLight(0xfff7ed, 0.9, 28);
-    jktWarmLight.position.set(-4, 6.5, 2);
-    scene.add(jktWarmLight);
-
-    const bdgIndoorLight = new THREE.PointLight(0x38bdf8, 1.45, 24);
+    const bdgIndoorLight = new THREE.PointLight(0xfffbeb, 1.25, 24);
     bdgIndoorLight.position.set(bdgSpec.centerX, 7.5, bdgSpec.centerZ);
     scene.add(bdgIndoorLight);
 
-    const bdgWarmLight = new THREE.PointLight(0xfff7ed, 0.85, 20);
-    bdgWarmLight.position.set(bdgSpec.centerX, 5.5, bdgSpec.centerZ + 1);
-    scene.add(bdgWarmLight);
+    // Evenly distributed warm-white Ceiling PointLights + Architectural LED Panels
+    // so Night mode illuminates every room, corridor, and desk brightly & clearly
+    const ceilingPointLights: THREE.PointLight[] = [];
+    const ceilingPanelMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      emissive: 0xfff7ed,
+      emissiveIntensity: initialLight.phase === 'Night' ? 0.95 : 0.35,
+      roughness: 0.2,
+    });
+    const ceilingFixtureSpots: Array<[number, number, number, number]> = [
+      [-6.5, 5.4, -4.8, 20],
+      [6.5, 5.4, -4.8, 20],
+      [-6.5, 5.4, 4.8, 20],
+      [6.5, 5.4, 4.8, 20],
+      [0.0, 5.8, 0.2, 24],
+      [12.2, 3.8, 2.88, 14],
+      [22.1, 3.8, 2.88, 14],
+      [bdgSpec.centerX - 2.6, 5.2, bdgSpec.centerZ, 18],
+      [bdgSpec.centerX + 2.6, 5.2, bdgSpec.centerZ, 18],
+    ];
+    ceilingFixtureSpots.forEach(([lx, ly, lz, dist]) => {
+      const pt = new THREE.PointLight(
+        0xfffaf0,
+        initialLight.phase === 'Night' ? 1.35 : 0.65,
+        dist
+      );
+      pt.position.set(lx, ly, lz);
+      scene.add(pt);
+      ceilingPointLights.push(pt);
+
+      const ledStrip = new THREE.Mesh(
+        new THREE.BoxGeometry(1.6, 0.04, 0.28),
+        ceilingPanelMat
+      );
+      ledStrip.position.set(lx, 3.65, lz);
+      scene.add(ledStrip);
+    });
 
     // -------------------------------------------------------------------------
-    // 3. TWO DISTINCT BUILDINGS/PLATFORMS: JAKARTA HQ & GEDUNG JAWA
+    // 3. TWO DISTINCT BUILDINGS/PLATFORMS: JAKARTA HQ & GEDUNG JAWA (MARBLE FLOORS)
     // -------------------------------------------------------------------------
     const whiteWallMat = new THREE.MeshStandardMaterial({
       color: 0xf8fafc,
@@ -3862,11 +4256,13 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
       metalness: 0.35,
     });
 
-    // --- BUILDING A: JAKARTA HQ (Center X = 0, Z = 0.2) ---
+    // --- BUILDING A: JAKARTA HQ (Center X = 0, Z = 0.2) — Realistic Ivory Marble Floor ---
+    const jktMarbleTex = createMarbleFloorTexture(6.2, 5.0, false);
     const jktFloorMat = new THREE.MeshStandardMaterial({
-      color: isDark ? 0x111c2d : 0x1e293b,
-      roughness: 0.65,
-      metalness: 0.14,
+      map: jktMarbleTex,
+      color: 0xffffff,
+      roughness: 0.27,
+      metalness: 0.08,
     });
     const jktFloor = new THREE.Mesh(
       new THREE.BoxGeometry(jktSpec.width, 0.35, jktSpec.depth),
@@ -3876,16 +4272,7 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     jktFloor.receiveShadow = true;
     scene.add(jktFloor);
 
-    const jktGrid = new THREE.GridHelper(
-      24,
-      24,
-      0x0284c7,
-      isDark ? 0x1e293b : 0x334155
-    );
-    jktGrid.position.set(jktSpec.centerX, 0.006, jktSpec.centerZ);
-    scene.add(jktGrid);
-
-    // Jakarta HQ Perimeter White Walls with Entrance Door & Exit Door gaps
+    // Jakarta HQ Perimeter White Walls with Entrance Door, Exit Door & Indoor Cafeteria Doorway
     const jktWalls = buildBuildingPerimeterWallsWithDoors(
       jktSpec,
       whiteWallMat,
@@ -3916,11 +4303,13 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     jktBanner.position.set(jktSpec.centerX, 3.3, jktSpec.centerZ - jktSpec.depth / 2);
     scene.add(jktBanner);
 
-    // --- BUILDING B: GEDUNG JAWA (Separated in 3D Space at Center X = 28, Z = 0) ---
+    // --- BUILDING B: GEDUNG JAWA (Center X = 28, Z = 0) — Realistic Ivory Marble Floor ---
+    const bdgMarbleTex = createMarbleFloorTexture(3.0, 2.8, false);
     const bdgFloorMat = new THREE.MeshStandardMaterial({
-      color: isDark ? 0x111c2d : 0x1e293b,
-      roughness: 0.65,
-      metalness: 0.14,
+      map: bdgMarbleTex,
+      color: 0xffffff,
+      roughness: 0.27,
+      metalness: 0.08,
     });
     const bdgFloor = new THREE.Mesh(
       new THREE.BoxGeometry(bdgSpec.width, 0.35, bdgSpec.depth),
@@ -3930,15 +4319,6 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     bdgFloor.receiveShadow = true;
     scene.add(bdgFloor);
 
-    const bdgGrid = new THREE.GridHelper(
-      11,
-      11,
-      0x00b4d8,
-      isDark ? 0x1e293b : 0x334155
-    );
-    bdgGrid.position.set(bdgSpec.centerX, 0.006, bdgSpec.centerZ);
-    scene.add(bdgGrid);
-
     // Gedung Jawa Perimeter White Walls with Entrance Door & Exit Door gaps
     const bdgWalls = buildBuildingPerimeterWallsWithDoors(
       bdgSpec,
@@ -3947,9 +4327,9 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     );
     scene.add(bdgWalls);
 
-    // Decorative Potted Plants inside Gedung Jawa Corners
+    // Decorative Potted Plants inside Gedung Jawa Corners (clear of West Indoor Cafeteria Corridor at X=22.8, Z=2.88..3.8)
     [
-      [bdgSpec.centerX - 4.7, bdgSpec.centerZ + 4.1],
+      [bdgSpec.centerX - 3.6, bdgSpec.centerZ + 4.35],
       [bdgSpec.centerX + 4.7, bdgSpec.centerZ + 4.1],
       [bdgSpec.centerX - 4.7, bdgSpec.centerZ - 4.1],
       [bdgSpec.centerX + 4.7, bdgSpec.centerZ - 4.1],
@@ -3968,21 +4348,6 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
     );
     bdgBanner.position.set(bdgSpec.centerX, 3.1, bdgSpec.centerZ - bdgSpec.depth / 2);
     scene.add(bdgBanner);
-
-    // Subtle Inter-Branch Connector Walkway / Plaza Markers between Jakarta HQ (X=12.4) and Gedung Jawa (X=22.2)
-    for (let stepX = 14.0; stepX <= 20.5; stepX += 1.6) {
-      const paver = new THREE.Mesh(
-        new THREE.BoxGeometry(0.9, 0.08, 1.4),
-        new THREE.MeshStandardMaterial({
-          color: 0x0284c7,
-          emissive: 0x0277bd,
-          emissiveIntensity: 0.3,
-          roughness: 0.4,
-        })
-      );
-      paver.position.set(stepX, -0.05, 0);
-      scene.add(paver);
-    }
 
     // Large 3D Dining Hall & Cafeteria ("RUANG MAKAN") Zone between Jakarta HQ & Gedung Jawa
     const diningHallGroup = createDiningHallZoneGroup(isDark);
@@ -4974,43 +5339,61 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
         }
       });
 
-      // 3. Pair each avatar with an active coworker in another room (if available) for inter-room Thought/Chat Bubble visits
-      // Entries are sorted by a stable key (staffId) so every browser derives the SAME syncIndex & partner pairing
+      // 3. Pair each avatar ONLY with an active WFO coworker in the same building (never empty rooms)
+      // and assign non-overlapping circular arc slot offsets when multiple visitors share a host
       const allEntries = Array.from(avatarEntriesMap.values()).sort((a, b) =>
         a.staffId < b.staffId ? -1 : a.staffId > b.staffId ? 1 : 0
       );
+      const visitorsByHost = new Map<string, AvatarEntry[]>();
       allEntries.forEach((entry, eIdx) => {
         entry.syncIndex = eIdx;
-        const sameBuildingPeers = allEntries.filter(
+        const activeBuildingPeers = allEntries.filter(
           (other) =>
             other.staffId !== entry.staffId &&
-            other.isBandung === entry.isBandung
+            other.isBandung === entry.isBandung &&
+            other.walkMode !== 'exited' &&
+            other.breakStatus === 'none'
         );
-        const diffRoomPeers = sameBuildingPeers.filter(
+        const diffRoomPeers = activeBuildingPeers.filter(
           (other) => other.roomName !== entry.roomName
         );
         const pool =
-          diffRoomPeers.length > 0 ? diffRoomPeers : sameBuildingPeers;
+          diffRoomPeers.length > 0 ? diffRoomPeers : activeBuildingPeers;
 
         if (pool.length > 0) {
           const chosenPartner = pool[eIdx % pool.length];
-          if (entry.visitPartnerStaffId !== chosenPartner.staffId) {
-            entry.visitPartnerStaffId = chosenPartner.staffId;
-            const sideOffset = chosenPartner.homeX > 0 ? -0.58 : 0.58;
-            entry.visitSpotX = chosenPartner.homeX + sideOffset;
-            entry.visitSpotZ = chosenPartner.homeZ + 0.16;
-            entry.visitToWaypoints = buildCorridorWaypoints(
-              entry.homeX,
-              entry.homeZ,
-              entry.visitSpotX,
-              entry.visitSpotZ,
-              entry.isBandung
-            );
-            entry.visitReturnWaypoints = [...entry.visitToWaypoints].reverse();
-          }
+          entry.visitPartnerStaffId = chosenPartner.staffId;
+          const bucket = visitorsByHost.get(chosenPartner.staffId) || [];
+          bucket.push(entry);
+          visitorsByHost.set(chosenPartner.staffId, bucket);
         } else {
           entry.visitPartnerStaffId = null;
         }
+      });
+
+      visitorsByHost.forEach((visitors, hostId) => {
+        const hostEntry = avatarEntriesMap.get(hostId);
+        if (!hostEntry) return;
+        const ranks = rankBreakSlots(visitors.map((v) => v.staffId));
+        visitors.forEach((visitor) => {
+          const vRank = ranks.get(visitor.staffId) ?? 0;
+          const slot = computeCircularVisitSlotOffset(
+            vRank,
+            hostEntry.homeX,
+            hostEntry.homeZ,
+            visitor.isBandung
+          );
+          visitor.visitSpotX = slot.x;
+          visitor.visitSpotZ = slot.z;
+          visitor.visitToWaypoints = buildCorridorWaypoints(
+            visitor.homeX,
+            visitor.homeZ,
+            slot.x,
+            slot.z,
+            visitor.isBandung
+          );
+          visitor.visitReturnWaypoints = [...visitor.visitToWaypoints].reverse();
+        });
       });
 
       rebuildInteractableMeshes();
@@ -5195,6 +5578,31 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
         lightAlpha
       );
       dirLight.position.set(...activeLight.directionalPosition);
+      hemiLight.color.set(activeLight.hemiSkyHex);
+      hemiLight.groundColor.set(activeLight.hemiGroundHex);
+      hemiLight.intensity = THREE.MathUtils.lerp(
+        hemiLight.intensity,
+        activeLight.hemiIntensity,
+        lightAlpha
+      );
+      const targetCeilingIntensity =
+        activeLight.phase === 'Night'
+          ? 1.4
+          : activeLight.phase === 'Afternoon'
+          ? 1.05
+          : 0.65;
+      ceilingPointLights.forEach((pt) => {
+        pt.intensity = THREE.MathUtils.lerp(
+          pt.intensity,
+          targetCeilingIntensity,
+          lightAlpha
+        );
+      });
+      ceilingPanelMat.emissiveIntensity = THREE.MathUtils.lerp(
+        ceilingPanelMat.emissiveIntensity,
+        activeLight.phase === 'Night' ? 0.95 : 0.35,
+        lightAlpha
+      );
       laptopScreenMat.emissiveIntensity =
         activeLight.laptopScreenEmissiveIntensity;
 
@@ -5333,6 +5741,104 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
               );
               entry.smokeReturnWaypoints = [...entry.smokeToWaypoints].reverse();
               rebuildWalkIfInFlight(entry, 'smoking', spec.x, spec.z);
+            }
+          });
+        });
+      }
+
+      // Dynamically maintain active-coworker-only visit pairings + circular slot-offsets
+      // so avatars NEVER walk to empty desks or coworkers currently on break / roaming
+      {
+        const sortedEntries = Array.from(avatarEntriesMap.values()).sort(
+          (a, b) => (a.staffId < b.staffId ? -1 : a.staffId > b.staffId ? 1 : 0)
+        );
+        const getEntryCycleTime = (e: AvatarEntry) => {
+          const offset =
+            e.syncIndex * 11.7 + (e.staffName.charCodeAt(0) % 11) * 2.3;
+          return (elapsed * ANIM_SPEED + offset) % cyclePeriod;
+        };
+        const isActiveSeatedHost = (e: AvatarEntry) =>
+          e.walkMode === 'idle' &&
+          e.walkProgress >= 1 &&
+          e.breakStatus === 'none' &&
+          e.activeOutdoorBreakKind === 'none' &&
+          getEntryCycleTime(e) < 22.5;
+
+        const liveVisitorsByHost = new Map<string, AvatarEntry[]>();
+        sortedEntries.forEach((entry, eIdx) => {
+          const currentPartner = entry.visitPartnerStaffId
+            ? avatarEntriesMap.get(entry.visitPartnerStaffId)
+            : null;
+          const entryCycle = getEntryCycleTime(entry);
+          const isMidRoam =
+            entry.walkMode === 'idle' &&
+            entry.breakStatus === 'none' &&
+            entryCycle >= 22.5;
+
+          // Keep valid partner while mid-roam if partner hasn't gone on break or exited
+          if (
+            isMidRoam &&
+            currentPartner &&
+            currentPartner.walkMode === 'idle' &&
+            currentPartner.breakStatus === 'none' &&
+            currentPartner.activeOutdoorBreakKind === 'none'
+          ) {
+            const list = liveVisitorsByHost.get(currentPartner.staffId) || [];
+            list.push(entry);
+            liveVisitorsByHost.set(currentPartner.staffId, list);
+            return;
+          }
+
+          const candidates = sortedEntries.filter(
+            (other) =>
+              other.staffId !== entry.staffId &&
+              other.isBandung === entry.isBandung &&
+              isActiveSeatedHost(other)
+          );
+          const diffRoom = candidates.filter(
+            (other) => other.roomName !== entry.roomName
+          );
+          const pool = diffRoom.length > 0 ? diffRoom : candidates;
+
+          if (pool.length > 0) {
+            const chosen = pool[eIdx % pool.length];
+            entry.visitPartnerStaffId = chosen.staffId;
+            const list = liveVisitorsByHost.get(chosen.staffId) || [];
+            list.push(entry);
+            liveVisitorsByHost.set(chosen.staffId, list);
+          } else {
+            entry.visitPartnerStaffId = null;
+          }
+        });
+
+        liveVisitorsByHost.forEach((visitors, hostId) => {
+          const hostEntry = avatarEntriesMap.get(hostId);
+          if (!hostEntry) return;
+          const ranks = rankBreakSlots(visitors.map((v) => v.staffId));
+          visitors.forEach((visitor) => {
+            const vRank = ranks.get(visitor.staffId) ?? 0;
+            const slot = computeCircularVisitSlotOffset(
+              vRank,
+              hostEntry.homeX,
+              hostEntry.homeZ,
+              visitor.isBandung
+            );
+            if (
+              Math.abs(slot.x - visitor.visitSpotX) > 0.02 ||
+              Math.abs(slot.z - visitor.visitSpotZ) > 0.02
+            ) {
+              visitor.visitSpotX = slot.x;
+              visitor.visitSpotZ = slot.z;
+              visitor.visitToWaypoints = buildCorridorWaypoints(
+                visitor.homeX,
+                visitor.homeZ,
+                slot.x,
+                slot.z,
+                visitor.isBandung
+              );
+              visitor.visitReturnWaypoints = [
+                ...visitor.visitToWaypoints,
+              ].reverse();
             }
           });
         });
@@ -6274,8 +6780,23 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
               Math.sin(elapsed * 20 * ANIM_SPEED + i) * 0.12 * slapEnv;
             entry.headGroup.rotation.z =
               Math.cos(elapsed * 24 * ANIM_SPEED + i) * 0.09 * slapEnv;
-          } else if (cycleTime >= 22.5) {
-            // ACTIVITY 4: INTER-ROOM COWORKER CHAT VISIT WITH 3D THOUGHT / SPEECH BUBBLE
+          } else if (
+            cycleTime >= 22.5 &&
+            Boolean(
+              entry.visitPartnerStaffId &&
+                (() => {
+                  const p = avatarEntriesMap.get(entry.visitPartnerStaffId);
+                  return (
+                    p &&
+                    p.walkMode === 'idle' &&
+                    p.walkProgress >= 1 &&
+                    p.breakStatus === 'none' &&
+                    p.activeOutdoorBreakKind === 'none'
+                  );
+                })()
+            )
+          ) {
+            // ACTIVITY 4: INTER-ROOM COWORKER CHAT VISIT (ONLY WHEN AN ACTIVE WFO COWORKER IS PRESENT AT DESK)
             resetCalmFaceAndProps();
             const roamPhase = (cycleTime - 22.5) / 11.5; // 0..1
             const toWaypoints = entry.visitToWaypoints;
@@ -6428,6 +6949,41 @@ export const VirtualOffice3D: React.FC<VirtualOffice3DProps> = ({
           entry.ringMat.opacity = 0;
         }
       });
+
+      // PASS 2: Anti-overlap separation for any standing / walking avatars so two avatars never occupy the same (x, z)
+      {
+        const movableAvatars = Array.from(avatarEntriesMap.values()).filter(
+          (e) =>
+            e.avatarActorGroup.visible &&
+            e.walkMode !== 'exited' &&
+            e.breakStatus !== 'sleeping' &&
+            Math.hypot(
+              e.avatarActorGroup.position.x - e.homeX,
+              e.avatarActorGroup.position.z - e.homeZ
+            ) > 0.25
+        );
+        const minSep = 0.58;
+        for (let a = 0; a < movableAvatars.length; a++) {
+          for (let b = a + 1; b < movableAvatars.length; b++) {
+            const ea = movableAvatars[a];
+            const eb = movableAvatars[b];
+            const dx =
+              eb.avatarActorGroup.position.x - ea.avatarActorGroup.position.x;
+            const dz =
+              eb.avatarActorGroup.position.z - ea.avatarActorGroup.position.z;
+            const dist = Math.hypot(dx, dz);
+            if (dist < minSep) {
+              const push = (minSep - dist) * 0.5;
+              const nx = dist > 0.001 ? dx / dist : Math.cos(a + b);
+              const nz = dist > 0.001 ? dz / dist : Math.sin(a + b);
+              ea.avatarActorGroup.position.x -= nx * push;
+              ea.avatarActorGroup.position.z -= nz * push;
+              eb.avatarActorGroup.position.x += nx * push;
+              eb.avatarActorGroup.position.z += nz * push;
+            }
+          }
+        }
+      }
 
       renderer.render(scene, camera);
     };
