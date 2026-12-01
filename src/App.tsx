@@ -74,6 +74,7 @@ import {
   isWeekendJakartaDate,
   recalculateAttendanceRecordMetrics,
   OVERTIME_RULE_LABEL,
+  LATE_RULE_SUBTEXT,
   getActivePayrollCycle,
   getRecentPayrollCycles,
   formatCustomDateRangeLabel,
@@ -1622,30 +1623,63 @@ export default function App() {
     activeCurrentUserCheckIn || checkInSuccessData
   );
 
-  // Total accumulated late minutes for current user (plus company-wide total for CEO)
+  // Total accumulated late minutes for selected period (Attendance Tab) & active payroll cycle (Dashboard)
   const userMonthlyLateMinutes = useMemo(() => {
-    return privateUserAttendanceLogs.reduce((acc, l) => acc + l.lateMinutes, 0);
-  }, [privateUserAttendanceLogs]);
+    return attendanceExportTotals.totalLateMinutes;
+  }, [attendanceExportTotals.totalLateMinutes]);
+
+  const dashboardUserLateMinutes = useMemo(() => {
+    const userScoped = filterAttendanceLogsForUser(
+      currentUser,
+      attendanceLogs,
+      currentUser.staffId,
+      staffList
+    );
+    const ranged = filterAttendanceLogsByDateRange(
+      userScoped,
+      payrollCycle.startDate,
+      payrollCycle.endDate
+    );
+    const protectedRanged = applyLeaveProtectionToAttendanceLogs(
+      ranged,
+      leaveRecords
+    );
+    const synced = syncAttendanceLogsWithLeave(
+      protectedRanged,
+      leaveRecords,
+      currentUser,
+      calendarEvents,
+      {
+        startDate: payrollCycle.startDate,
+        endDate: payrollCycle.endDate,
+      }
+    );
+    return calculateAttendanceExportTotals(synced).totalLateMinutes;
+  }, [
+    currentUser,
+    attendanceLogs,
+    staffList,
+    payrollCycle.startDate,
+    payrollCycle.endDate,
+    leaveRecords,
+    calendarEvents,
+  ]);
 
   const companyTotalLateMinutes = useMemo(() => {
     const protectedAll = applyLeaveProtectionToAttendanceLogs(
       filterAttendanceLogsByDateRange(
         attendanceLogs,
-        selectedAttendancePeriod.startDate,
-        selectedAttendancePeriod.endDate
+        payrollCycle.startDate,
+        payrollCycle.endDate
       ),
       leaveRecords
     );
-    if (protectedAll.length > 0) {
-      return protectedAll.reduce((acc, l) => acc + (Number(l.lateMinutes) || 0), 0);
-    }
-    return staffList.reduce((acc, s) => acc + s.lateMinutesMonth, 0);
+    return calculateAttendanceExportTotals(protectedAll).totalLateMinutes;
   }, [
     attendanceLogs,
-    selectedAttendancePeriod.startDate,
-    selectedAttendancePeriod.endDate,
+    payrollCycle.startDate,
+    payrollCycle.endDate,
     leaveRecords,
-    staffList,
   ]);
 
   const [isAuthSubmitting, setIsAuthSubmitting] = useState<boolean>(false);
@@ -2992,7 +3026,11 @@ export default function App() {
         },
       }));
 
-      const lateMins = calculateLateMinutes(exactCheckInTime);
+      const lateMins = calculateLateMinutes(
+        exactCheckInTime,
+        toJakartaDateKey(now),
+        selectedWorkMode
+      );
       setIsPresent(selectedWorkMode === 'WFO');
       setCurrentUserProfile((prev) =>
         prev
@@ -3170,7 +3208,7 @@ export default function App() {
         checkInTime: effectiveCheckIn,
         checkOutTime: '',
         regularHours: 0,
-        lateMinutes: calculateLateMinutes(effectiveCheckIn),
+        lateMinutes: calculateLateMinutes(effectiveCheckIn, exactDate, 'WFE'),
         overtimeHours: 0,
         overtimePay: 0,
         overtimeNote: `Checked-In (WFO) · Transisi Lokasi (Pindah WFE) pukul ${transitionTime} WIB`,
@@ -3259,7 +3297,7 @@ export default function App() {
         checkInTime: effectiveCheckIn,
         checkOutTime: '',
         regularHours: 0,
-        lateMinutes: calculateLateMinutes(effectiveCheckIn),
+        lateMinutes: calculateLateMinutes(effectiveCheckIn, exactDate, 'WFE'),
         overtimeHours: 0,
         overtimePay: 0,
         overtimeNote: `Checked-In (WFE) · Transisi Lokasi (Pindah WFO) pukul ${transitionTime} WIB`,
@@ -3336,7 +3374,16 @@ export default function App() {
         exactClockOutTime;
       const effectiveAttendanceDate =
         activeCurrentUserCheckIn?.date || exactDate;
-      const lateMins = calculateLateMinutes(effectiveCheckIn);
+      const effectiveModeForLate =
+        activeCurrentUserCheckIn?.initialMode === 'WFE' ||
+        activeCurrentUserCheckIn?.mode === 'WFE'
+          ? 'WFE'
+          : selectedWorkMode;
+      const lateMins = calculateLateMinutes(
+        effectiveCheckIn,
+        effectiveAttendanceDate,
+        effectiveModeForLate
+      );
       const overtimeCalc = calculateOvertime(
         exactClockOutTime,
         effectiveAttendanceDate
@@ -4987,8 +5034,13 @@ export default function App() {
     [checkOutInputTime, activeCurrentUserCheckIn?.date, currentTime]
   );
   const liveLatePreview = useMemo(
-    () => calculateLateMinutes(checkInInputTime),
-    [checkInInputTime]
+    () =>
+      calculateLateMinutes(
+        checkInInputTime,
+        toJakartaDateKey(currentTime),
+        selectedWorkMode
+      ),
+    [checkInInputTime, currentTime, selectedWorkMode]
   );
 
   // Automated 3D Virtual Office Presence: tied strictly to the Supabase `attendance` table
@@ -6161,7 +6213,7 @@ export default function App() {
                     {payrollCycle.label}
                   </p>
                   <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Masuk 10:00 · Tol. 10:05 WIB
+                    {LATE_RULE_SUBTEXT}
                   </p>
                 </div>
 
@@ -6172,11 +6224,14 @@ export default function App() {
                   <p className="text-base sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-amber-500 leading-tight">
                     {isExecutiveUser
                       ? companyTotalLateMinutes
-                      : userMonthlyLateMinutes}{' '}
+                      : dashboardUserLateMinutes}{' '}
                     Menit
                   </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Rekap Bulan Ini
+                  <p
+                    title={LATE_RULE_SUBTEXT}
+                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
+                  >
+                    {LATE_RULE_SUBTEXT}
                   </p>
                 </div>
 
@@ -6704,8 +6759,11 @@ export default function App() {
                   >
                     {userMonthlyLateMinutes} Menit
                   </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Masuk 10:00 · Tol. 10:05
+                  <p
+                    title={LATE_RULE_SUBTEXT}
+                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
+                  >
+                    {LATE_RULE_SUBTEXT}
                   </p>
                 </div>
 

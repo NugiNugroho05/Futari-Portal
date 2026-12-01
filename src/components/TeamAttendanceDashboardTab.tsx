@@ -34,6 +34,7 @@ import {
   calculateRegularWorkingHours,
   recalculateAttendanceRecordMetrics,
   OVERTIME_RULE_LABEL,
+  LATE_RULE_SUBTEXT,
   formatIDR,
   formatRoomDisplayName,
   getGlassSurfaceClasses,
@@ -611,8 +612,11 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
               >
                 {exportTotals.totalLateMinutes} Menit
               </p>
-              <p className="text-[10px] font-mono text-slate-400 truncate">
-                Tol. 10:05 WIB
+              <p
+                title={LATE_RULE_SUBTEXT}
+                className="text-[10px] font-mono text-slate-400 truncate"
+              >
+                {LATE_RULE_SUBTEXT}
               </p>
             </div>
             <CheckCircle2 className="w-4 h-4 md:w-5 md:h-5 text-amber-400 shrink-0" />
@@ -1005,7 +1009,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                     <p className="text-base font-bold font-mono mt-0.5 text-rose-400">
                       {detailMemberTotals.totalLateMinutes} Menit
                     </p>
-                    <p className="text-[10px] text-slate-400 mt-0.5">Toleransi 10:05 WIB</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">{LATE_RULE_SUBTEXT}</p>
                   </div>
                 </div>
 

@@ -142,6 +142,7 @@ import {
   isVehicleApprover,
   findVehicleBookingConflict,
   buildVehicleBookingWhatsAppUrl,
+  LATE_RULE_SUBTEXT,
 } from './futariLogic';
 
 test('Database updates: Dina Pratiwi is completely removed, Andri and Tohir (Talent Leaders, JKT) are added', () => {
@@ -2012,7 +2013,7 @@ test('Historical Payroll Cycles (12 months), Date Range Filtering, and Accurate 
       checkInTime: '10:20',
       checkOutTime: '21:00',
       regularHours: 9.7,
-      lateMinutes: 15,
+      lateMinutes: 20,
       overtimeHours: 1,
       overtimePay: 7000,
       overtimeNote: 'Oktober task',
@@ -2065,7 +2066,7 @@ test('Historical Payroll Cycles (12 months), Date Range Filtering, and Accurate 
   const totals = calculateAttendanceExportTotals(historicalTeamExport);
   assert.equal(totals.totalRegularHours, 9.7);
   assert.equal(totals.totalOvertimeHours, 1);
-  assert.equal(totals.totalLateMinutes, 15);
+  assert.equal(totals.totalLateMinutes, 20);
 
   // Leave sync respects dateRange clamping
   const syncedClamped = syncAttendanceLogsWithLeave(
@@ -2614,16 +2615,30 @@ test('Official Export & Rejected Leave Spec: PT HAMPARAN IDEA UTAMA, Telat 41 me
   assert.equal(periodUsage.lateCount, 1);
 });
 
-test('Weekday (>=20:00) vs Weekend (>=17:00) overtime rules, dynamic cycle recalculation & uniform 10:00/10:05 late rules', () => {
-  // 1. Official label check
+test('Event Team Flexibility: Late applies ONLY to WFO Weekday (Mon–Fri >10:05), 0m for WFE (All Days) & Weekend (Sat/Sun WFO & WFE), Weekday (>=20:00) vs Weekend (>=17:00) overtime & dynamic cycle recalculation', () => {
+  // 1. Official labels check
   assert.equal(OVERTIME_RULE_LABEL, 'Jam Lembur (>=20:00 / Weekend >=17:00)');
+  assert.equal(LATE_RULE_SUBTEXT, 'WFO Weekday · Masuk 10:00 (Tol. 10:05)');
 
   // 2. Weekend date detection in Asia/Jakarta (2026-11-28 = Sat, 2026-11-29 = Sun, 2026-11-30 = Mon)
   assert.equal(isWeekendJakartaDate('2026-11-28'), true, 'Saturday must be weekend');
   assert.equal(isWeekendJakartaDate('2026-11-29'), true, 'Sunday must be weekend');
   assert.equal(isWeekendJakartaDate('2026-11-30'), false, 'Monday must be weekday');
 
-  // 3. Weekend overtime starts at 17:00 WIB; Weekday overtime starts at 20:00 WIB
+  // 3. Direct calculateLateMinutes matrix:
+  // a) WFO Weekday (Mon 2026-11-30): 10:00 start, 10:05 tolerance
+  assert.equal(calculateLateMinutes('10:05', '2026-11-30', 'WFO'), 0);
+  assert.equal(calculateLateMinutes('10:06', '2026-11-30', 'WFO'), 6);
+  assert.equal(calculateLateMinutes('10:25', '2026-11-30', 'WFO'), 25);
+  // b) WFE All Days (Weekday & Weekend): ALWAYS 0 late minutes
+  assert.equal(calculateLateMinutes('11:45', '2026-11-30', 'WFE'), 0, 'WFE Weekday must be 0m late');
+  assert.equal(calculateLateMinutes('14:00', '2026-11-28', 'WFE'), 0, 'WFE Saturday must be 0m late');
+  assert.equal(calculateLateMinutes('13:30', '2026-11-29', 'WFE'), 0, 'WFE Sunday must be 0m late');
+  // c) Weekend (Sat & Sun — BOTH WFO & WFE): ALWAYS 0 late minutes
+  assert.equal(calculateLateMinutes('10:15', '2026-11-28', 'WFO'), 0, 'WFO Saturday must be 0m late');
+  assert.equal(calculateLateMinutes('12:30', '2026-11-29', 'WFO'), 0, 'WFO Sunday must be 0m late');
+
+  // 4. Weekend overtime starts at 17:00 WIB; Weekday overtime starts at 20:00 WIB
   const sat1900 = calculateOvertime('19:00', '2026-11-28');
   assert.equal(sat1900.isOvertime, true);
   assert.equal(sat1900.overtimeHours, 2);
@@ -2648,9 +2663,9 @@ test('Weekday (>=20:00) vs Weekend (>=17:00) overtime rules, dynamic cycle recal
   assert.equal(calculateRegularWorkingHours('10:00', '19:00', '2026-11-30'), 9);
   assert.equal(calculateRegularWorkingHours('10:00', '21:30', '2026-11-30'), 10);
 
-  // 4. Dynamic recalculation corrects stale Saturday record in active cycle (26 Nov 2026 - 25 Des 2026)
+  // 5. Dynamic recalculation cleans historical records in active cycle (26 Nov 2026 - 25 Des 2026)
   const ferdy = SEED_FUTARI_STAFF_FIXTURE.find((s) => s.staffId === 'pic_ferdy')!;
-  const staleSaturdayRecord = {
+  const staleSaturdayWfoRecord = {
     id: 'att_sat_20261128',
     staffId: ferdy.staffId,
     staffName: ferdy.name,
@@ -2659,10 +2674,10 @@ test('Weekday (>=20:00) vs Weekend (>=17:00) overtime rules, dynamic cycle recal
     email: ferdy.email,
     date: '2026-11-28', // Saturday inside 26 Nov 2026 - 25 Des 2026
     mode: 'WFO' as const,
-    checkInTime: '10:15', // > 10:05 WIB -> 15 min late even on weekend!
-    checkOutTime: '19:30', // Stale DB had 0 overtime under old >=20:00 rule -> must now be 2.5 hrs OT!
+    checkInTime: '10:15',
+    checkOutTime: '19:30',
     regularHours: 9.25,
-    lateMinutes: 0, // Stale 0 -> must now recalculate to 15!
+    lateMinutes: 15, // Stale 15m from old weekend rule -> must recalculate to 0!
     overtimeHours: 0,
     overtimePay: 0,
     overtimeNote: 'Setup event weekend Jakarta',
@@ -2670,53 +2685,100 @@ test('Weekday (>=20:00) vs Weekend (>=17:00) overtime rules, dynamic cycle recal
     status: 'completed' as const,
   };
 
-  const recalculatedSat = recalculateAttendanceRecordMetrics(staleSaturdayRecord);
-  assert.equal(recalculatedSat.regularHours, 6.8); // 10:15 -> 17:00 (6.75 rounded to 1 decimal = 6.8)
+  const staleWeekdayWfeRecord = {
+    id: 'att_mon_wfe_20261130',
+    staffId: ferdy.staffId,
+    staffName: ferdy.name,
+    role: ferdy.role,
+    branch: ferdy.branch,
+    email: ferdy.email,
+    date: '2026-11-30', // Monday inside 26 Nov 2026 - 25 Des 2026
+    mode: 'WFE' as const,
+    checkInTime: '12:10',
+    checkOutTime: '21:00',
+    regularHours: 7.8,
+    lateMinutes: 130, // Stale 130m -> must recalculate to 0 because WFE!
+    overtimeHours: 1,
+    overtimePay: OVERTIME_RATE_PER_HOUR,
+    overtimeNote: 'Showday event JCC',
+    locationWatermark: 'JCC Senayan',
+    status: 'completed' as const,
+  };
+
+  const staleWeekdayWfoLateRecord = {
+    id: 'att_tue_wfo_20261201',
+    staffId: ferdy.staffId,
+    staffName: ferdy.name,
+    role: ferdy.role,
+    branch: ferdy.branch,
+    email: ferdy.email,
+    date: '2026-12-01', // Tuesday inside 26 Nov 2026 - 25 Des 2026
+    mode: 'WFO' as const,
+    checkInTime: '10:22',
+    checkOutTime: '19:00',
+    regularHours: 8.6,
+    lateMinutes: 0, // Stale 0 -> must recalculate to 22m because WFO Weekday!
+    overtimeHours: 0,
+    overtimePay: 0,
+    overtimeNote: 'Rekap paska event di kantor',
+    locationWatermark: FUTARI_HQ_ADDRESS,
+    status: 'completed' as const,
+  };
+
+  const recalculatedSat = recalculateAttendanceRecordMetrics(staleSaturdayWfoRecord);
+  assert.equal(recalculatedSat.lateMinutes, 0, 'Saturday WFO must recalculate to 0 late minutes');
+  assert.equal(recalculatedSat.regularHours, 6.8); // 10:15 -> 17:00
   assert.equal(recalculatedSat.overtimeHours, 2.5); // 17:00 -> 19:30
   assert.equal(recalculatedSat.overtimePay, Math.round(2.5 * OVERTIME_RATE_PER_HOUR));
 
-  const exportTotalsSat = calculateAttendanceExportTotals([staleSaturdayRecord]);
-  assert.equal(exportTotalsSat.totalRegularWorkingHours, 6.8);
-  assert.equal(exportTotalsSat.totalOvertimeHours, 2.5);
-  assert.equal(exportTotalsSat.totalOvertimePay, Math.round(2.5 * OVERTIME_RATE_PER_HOUR));
+  const recalculatedWfe = recalculateAttendanceRecordMetrics(staleWeekdayWfeRecord);
+  assert.equal(recalculatedWfe.lateMinutes, 0, 'Weekday WFE must recalculate to 0 late minutes');
+  assert.equal(recalculatedWfe.overtimeHours, 1);
 
-  // 5. Uniform 10:00 / 10:05 late tolerance on weekend + Izin Telat exemption (PENDING/APPROVED vs REJECTED)
-  const withoutLeave = applyLeaveProtectionToAttendanceLogs([staleSaturdayRecord], []);
-  assert.equal(withoutLeave[0].lateMinutes, 15, 'Weekend check-in at 10:15 without Izin Telat must count as 15 min late');
-  assert.equal(withoutLeave[0].overtimeHours, 2.5);
+  const recalculatedTueWfo = recalculateAttendanceRecordMetrics(staleWeekdayWfoLateRecord);
+  assert.equal(recalculatedTueWfo.lateMinutes, 22, 'Weekday WFO at 10:22 must recalculate to 22 late minutes');
 
-  const pendingLateLeave = mapSupabaseLeaveRequestToRecord(
+  const cycleTotals = calculateAttendanceExportTotals([
+    staleSaturdayWfoRecord,
+    staleWeekdayWfeRecord,
+    staleWeekdayWfoLateRecord,
+  ]);
+  assert.equal(
+    cycleTotals.totalLateMinutes,
+    22,
+    'Only WFO Weekday (22m) counts toward cycle totalLateMinutes; WFE & Weekend are 0m'
+  );
+  assert.equal(cycleTotals.totalOvertimeHours, 3.5);
+
+  // 6. Weekday WFO Izin Telat exemption (PENDING/APPROVED -> 0m vs REJECTED -> 22m)
+  const pendingTueLate = mapSupabaseLeaveRequestToRecord(
     {
       id: 991,
       employee_name: ferdy.name,
       request_type: 'LATE',
-      start_date: '2026-11-28',
-      end_date: '2026-11-28',
-      reason: 'Macet jalan menuju venue weekend',
+      start_date: '2026-12-01',
+      end_date: '2026-12-01',
+      reason: 'Macet Cipete',
       status: 'PENDING',
     },
     SEED_FUTARI_STAFF_FIXTURE
   );
   const withPendingLate = applyLeaveProtectionToAttendanceLogs(
-    [staleSaturdayRecord],
-    [pendingLateLeave]
+    [staleWeekdayWfoLateRecord],
+    [pendingTueLate]
   );
-  assert.equal(withPendingLate[0].lateMinutes, 0, 'PENDING Izin Telat exempts weekend late penalty');
-  assert.equal(withPendingLate[0].overtimeHours, 2.5, 'Weekend overtime still preserved with Izin Telat');
+  assert.equal(withPendingLate[0].lateMinutes, 0, 'PENDING Izin Telat exempts WFO Weekday late penalty');
 
-  const approvedLateLeave = { ...pendingLateLeave, status: 'Approved' as const, approvalStatus: 'APPROVED' as const };
-  const withApprovedLate = applyLeaveProtectionToAttendanceLogs(
-    [staleSaturdayRecord],
-    [approvedLateLeave]
-  );
-  assert.equal(withApprovedLate[0].lateMinutes, 0, 'APPROVED Izin Telat exempts weekend late penalty');
-
-  const rejectedLateLeave = { ...pendingLateLeave, status: 'Rejected' as const, approvalStatus: 'REJECTED' as const };
+  const rejectedTueLate = {
+    ...pendingTueLate,
+    status: 'Rejected' as const,
+    approvalStatus: 'REJECTED' as const,
+  };
   const withRejectedLate = applyLeaveProtectionToAttendanceLogs(
-    [staleSaturdayRecord],
-    [rejectedLateLeave]
+    [staleWeekdayWfoLateRecord],
+    [rejectedTueLate]
   );
-  assert.equal(withRejectedLate[0].lateMinutes, 15, 'REJECTED Izin Telat restores 15 min late penalty');
+  assert.equal(withRejectedLate[0].lateMinutes, 22, 'REJECTED Izin Telat restores 22m penalty on WFO Weekday');
 });
 
 test('SWAP_OFF (Tukar Off Event): validation, non-deduction of annual quota, payroll usage, Calendar sync & Tukar Off status', () => {

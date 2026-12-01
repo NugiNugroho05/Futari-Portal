@@ -1644,7 +1644,11 @@ export function buildTeamDashboardExportLogs(
       member.workMode === 'OFFLINE'
         ? 0
         : calculateRegularWorkingHours(checkIn, defaultCheckOut, referenceDate);
-    const lateMins = calculateLateMinutes(checkIn);
+    const lateMins = calculateLateMinutes(
+      checkIn,
+      referenceDate,
+      member.workMode === 'WFE' ? 'WFE' : 'WFO'
+    );
     const overtimeCalc =
       member.workMode === 'OFFLINE'
         ? { isOvertime: false, overtimeHours: 0, overtimePay: 0 }
@@ -1997,6 +2001,7 @@ export function parseTimeToMinutes(timeStr: string): number {
 export const WEEKDAY_OVERTIME_START_HOUR = 20; // 20:00 WIB (Senin–Jumat)
 export const WEEKEND_OVERTIME_START_HOUR = 17; // 17:00 WIB (Sabtu & Minggu)
 export const OVERTIME_RULE_LABEL = 'Jam Lembur (>=20:00 / Weekend >=17:00)';
+export const LATE_RULE_SUBTEXT = 'WFO Weekday · Masuk 10:00 (Tol. 10:05)';
 
 /**
  * Determines whether a given attendance date (`YYYY-MM-DD`, ISO string, or `Date`)
@@ -2043,12 +2048,27 @@ export function getOvertimeStartMinutesForDate(
 }
 
 /**
- * Standard start is 10:00 (600 mins). Tolerance is 10:05 (605 mins).
- * Applies uniformly on BOTH Weekdays (Mon–Fri) AND Weekends (Sat–Sun).
- * If check-in is <= 10:05, late minutes = 0.
- * If check-in is > 10:05, returns minutes late past 10:00 standard start.
+ * Late Calculation Rule (Event Team Flexibility):
+ * 1. WFO — Weekday (Mon–Fri): Standard start is 10:00 WIB (600m), tolerance is 10:05 WIB (605m).
+ *    If check-in > 10:05 WIB, returns minutes late past 10:00 WIB.
+ * 2. WFE — All Days (Weekday & Weekend): Always 0 late minutes (On-Time).
+ * 3. Weekend (Sat & Sun in Asia/Jakarta — Both WFO & WFE): Always 0 late minutes (On-Time).
  */
-export function calculateLateMinutes(checkInTime: string): number {
+export function calculateLateMinutes(
+  checkInTime: string,
+  attendanceDate?: string | Date | null,
+  mode?: string | null
+): number {
+  if (!checkInTime || !/^\d{1,2}:\d{2}/.test(checkInTime.trim())) {
+    return 0;
+  }
+  const normalizedMode = String(mode || 'WFO').trim().toUpperCase();
+  if (normalizedMode === 'WFE' || normalizedMode.startsWith('WFE')) {
+    return 0;
+  }
+  if (attendanceDate && isWeekendJakartaDate(attendanceDate)) {
+    return 0;
+  }
   const totalMinutes = parseTimeToMinutes(checkInTime);
   const standardStart = 10 * 60; // 10:00 -> 600
   const toleranceCutoff = 10 * 60 + 5; // 10:05 -> 605
@@ -4406,7 +4426,9 @@ export function mapSupabaseAttendanceRowToRecord(
       validCheckIn && clockOutHHMM
         ? calculateRegularWorkingHours(checkInHHMM, clockOutHHMM, recordDateKey)
         : 0,
-    lateMinutes: validCheckIn ? calculateLateMinutes(checkInHHMM) : 0,
+    lateMinutes: validCheckIn
+      ? calculateLateMinutes(checkInHHMM, recordDateKey, mode)
+      : 0,
     overtimeHours: overtime.overtimeHours,
     overtimePay: overtime.overtimePay,
     overtimeNote: taskDescription,
@@ -4807,23 +4829,61 @@ export function calculateRegularWorkingHours(
 }
 
 /**
- * Dynamically recalculates `regularHours`, `overtimeHours`, and `overtimePay`
- * for an `AttendanceRecord` based on its `date`, `checkInTime`, and `checkOutTime`
- * using the active Weekday (>=20:00) / Weekend (>=17:00) rules.
+ * Dynamically recalculates `lateMinutes`, `regularHours`, `overtimeHours`, and `overtimePay`
+ * for an `AttendanceRecord` based on its `date`, `mode`, `checkInTime`, and `checkOutTime`:
+ * - Late Rule: ONLY WFO on Weekdays (Mon–Fri) > 10:05 WIB incurs late minutes (unless protected by non-rejected Leave/Izin Telat).
+ *   WFE on any day and Weekend (Sat/Sun, WFO or WFE) are always 0 late minutes.
+ * - Overtime Rule: Weekday >= 20:00 WIB, Weekend >= 17:00 WIB.
  */
 export function recalculateAttendanceRecordMetrics(
   log: AttendanceRecord
 ): AttendanceRecord {
-  const hasRealIn = /^\d{2}:\d{2}$/.test((log.checkInTime || '').trim());
-  const hasRealOut = /^\d{2}:\d{2}$/.test((log.checkOutTime || '').trim());
+  const hasRealIn = /^\d{1,2}:\d{2}$/.test((log.checkInTime || '').trim());
+  const hasRealOut = /^\d{1,2}:\d{2}$/.test((log.checkOutTime || '').trim());
+  const modeLower = String(log.mode || '').trim().toLowerCase();
+  const isProtectedLeave =
+    (!log.isRejectedLeave &&
+      (log.leaveRequestType === 'LATE' ||
+        log.leaveRequestType === 'ANNUAL_LEAVE' ||
+        log.leaveRequestType === 'SICK' ||
+        log.leaveRequestType === 'URGENT_LEAVE' ||
+        log.leaveRequestType === 'SWAP_OFF')) ||
+    modeLower.includes('izin telat') ||
+    modeLower.includes('izin urgent') ||
+    modeLower.includes('izin khusus') ||
+    modeLower.includes('sakit') ||
+    modeLower.includes('cuti') ||
+    modeLower.includes('tukar off') ||
+    modeLower === 'alpa';
+
+  const effectiveMode =
+    String(log.mode || '').trim().toUpperCase().startsWith('WFE') ||
+    String(log.initialMode || '').trim().toUpperCase() === 'WFE'
+      ? 'WFE'
+      : 'WFO';
+
+  const expectedLate = isProtectedLeave
+    ? 0
+    : hasRealIn
+    ? calculateLateMinutes(log.checkInTime, log.date, effectiveMode)
+    : 0;
+
   if (!hasRealOut) {
-    return log;
+    if (log.lateMinutes === expectedLate) {
+      return log;
+    }
+    return {
+      ...log,
+      lateMinutes: expectedLate,
+    };
   }
+
   const ot = calculateOvertime(log.checkOutTime, log.date);
   const reg = hasRealIn
     ? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date)
     : Number(log.regularHours) || 0;
   if (
+    log.lateMinutes === expectedLate &&
     log.regularHours === reg &&
     log.overtimeHours === ot.overtimeHours &&
     log.overtimePay === ot.overtimePay
@@ -4832,6 +4892,7 @@ export function recalculateAttendanceRecordMetrics(
   }
   return {
     ...log,
+    lateMinutes: expectedLate,
     regularHours: reg,
     overtimeHours: ot.overtimeHours,
     overtimePay: ot.overtimePay,
@@ -4939,6 +5000,7 @@ export function applyHybridWfoToWfeTransition(
       ...existing,
       initialMode: existing.initialMode || 'WFO',
       mode: 'WFE',
+      lateMinutes: 0,
       isHybridTransition: true,
       wfeTransitionTime: transitionTime,
       locationWatermark: `${existing.locationWatermark} → Pindah WFE (${transitionTime} WIB): ${wfeVenueWatermark}`,
@@ -4948,7 +5010,7 @@ export function applyHybridWfoToWfeTransition(
     );
   } else {
     const checkIn = targetMember.checkInTime || fallbackCheckInTime;
-    const lateMins = calculateLateMinutes(checkIn);
+    const lateMins = calculateLateMinutes(checkIn, fallbackDate, 'WFE');
     transitionedRecord = {
       id: `att_hybrid_${Date.now()}`,
       staffId: targetMember.staffId,
@@ -5039,7 +5101,7 @@ export function applyHybridWfeToWfoTransition(
     );
   } else {
     const checkIn = targetMember.checkInTime || fallbackCheckInTime;
-    const lateMins = calculateLateMinutes(checkIn);
+    const lateMins = calculateLateMinutes(checkIn, fallbackDate, 'WFE');
     transitionedRecord = {
       id: `att_hybrid_${Date.now()}`,
       staffId: targetMember.staffId,
@@ -6241,11 +6303,15 @@ export function syncAttendanceLogsWithLeave(
           const prevLog = updatedLogs[existingIdx];
           const hasRealCheckIn = /^\d{2}:\d{2}$/.test(prevLog.checkInTime || '');
           if (hasRealCheckIn) {
-            const actualLateMinutes = calculateLateMinutes(prevLog.checkInTime);
             const rawMode: 'WFO' | 'WFE' =
               prevLog.initialMode === 'WFE' || String(prevLog.mode).startsWith('WFE')
                 ? 'WFE'
                 : 'WFO';
+            const actualLateMinutes = calculateLateMinutes(
+              prevLog.checkInTime,
+              prevLog.date,
+              rawMode
+            );
             const prevJob = (prevLog.task_description || prevLog.overtimeNote || '').trim();
             const mergedDesc =
               prevJob && prevJob !== '-' && !prevJob.includes('[REJECTED')
@@ -7285,25 +7351,8 @@ export function applyLeaveProtectionToAttendanceLogs(
 ): AttendanceRecord[] {
   if (!logs || logs.length === 0) return logs;
 
-  // First recalculate weekday (>=20:00) / weekend (>=17:00) overtime & uniform 10:00/10:05 late rules dynamically
-  const recalculatedLogs = logs.map((raw) => {
-    const updated = recalculateAttendanceRecordMetrics(raw);
-    const hasRealCheckIn = /^\d{2}:\d{2}$/.test((updated.checkInTime || '').trim());
-    const isAlreadyProtectedLeave =
-      !updated.isRejectedLeave &&
-      (updated.leaveRequestType === 'LATE' ||
-        updated.leaveRequestType === 'ANNUAL_LEAVE' ||
-        updated.leaveRequestType === 'SICK' ||
-        updated.leaveRequestType === 'URGENT_LEAVE' ||
-        updated.leaveRequestType === 'SWAP_OFF');
-    if (hasRealCheckIn && !isAlreadyProtectedLeave) {
-      const uniformLate = calculateLateMinutes(updated.checkInTime);
-      if (updated.lateMinutes !== uniformLate) {
-        return { ...updated, lateMinutes: uniformLate };
-      }
-    }
-    return updated;
-  });
+  // First recalculate weekday (>=20:00) / weekend (>=17:00) overtime & WFO-Weekday-only (10:00/10:05) late rules dynamically
+  const recalculatedLogs = logs.map((raw) => recalculateAttendanceRecordMetrics(raw));
 
   if (!leaves || leaves.length === 0) {
     return recalculatedLogs;
@@ -7405,16 +7454,16 @@ export function applyLeaveProtectionToAttendanceLogs(
       };
     }
 
-    // All matching requests on this date were REJECTED -> recompute actual late duration from checkInTime!
+    // All matching requests on this date were REJECTED -> recompute actual late duration from checkInTime (WFO Weekday only)!
     const rejectedLeave = matchingForDate[0];
     const hasRealCheckIn = /^\d{2}:\d{2}$/.test(log.checkInTime || '');
-    const actualLateMinutes = hasRealCheckIn
-      ? calculateLateMinutes(log.checkInTime)
-      : log.lateMinutes;
     const rawMode: 'WFO' | 'WFE' =
       log.initialMode === 'WFE' || String(log.mode).startsWith('WFE')
         ? 'WFE'
         : 'WFO';
+    const actualLateMinutes = hasRealCheckIn
+      ? calculateLateMinutes(log.checkInTime, log.date, rawMode)
+      : log.lateMinutes;
     return {
       ...log,
       mode: hasRealCheckIn ? rawMode : ('Alpa' as any),
