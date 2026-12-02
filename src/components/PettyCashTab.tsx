@@ -35,6 +35,9 @@ import {
 } from '../utils/receiptOcrScanner';
 
 export interface SubmitPettyCashExpenseInput {
+  selectedEventId?: string;
+  customEventName?: string;
+  customEventBudget?: number;
   merchant: string;
   receiptDate: string;
   amount: number;
@@ -55,6 +58,7 @@ export interface UpdatePettyCashExpenseInput {
 interface PettyCashTabProps {
   currentUser: StaffMemberRecord;
   hasFullAccess: boolean;
+  canInputPettyCash: boolean;
   visibleEvents: EventBudgetRecord[];
   activeEvent: EventBudgetRecord;
   activeExpenses: PettyCashRecord[];
@@ -82,6 +86,7 @@ interface PettyCashTabProps {
 export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   currentUser,
   hasFullAccess,
+  canInputPettyCash,
   visibleEvents,
   activeEvent,
   activeExpenses,
@@ -108,9 +113,25 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   const [receiptPreviewUrl, setReceiptPreviewUrl] = useState<string>('');
   const [receiptLabel, setReceiptLabel] = useState<string>('');
   const [merchant, setMerchant] = useState<string>('');
+  const [formEventChoice, setFormEventChoice] = useState<string>(() =>
+    activeEvent.eventId !== 'evt_none' ? activeEvent.eventId : '__NEW_EVENT__'
+  );
+  const [customEventName, setCustomEventName] = useState<string>('');
+  const [customEventBudget, setCustomEventBudget] = useState<string>('');
   const [receiptDate, setReceiptDate] = useState<string>(() =>
     toJakartaDateKey(new Date())
   );
+
+  React.useEffect(() => {
+    if (
+      activeEvent.eventId !== 'evt_none' &&
+      formEventChoice !== '__NEW_EVENT__'
+    ) {
+      setFormEventChoice(activeEvent.eventId);
+    } else if (visibleEvents.length === 0 && formEventChoice !== '__NEW_EVENT__') {
+      setFormEventChoice('__NEW_EVENT__');
+    }
+  }, [activeEvent.eventId, visibleEvents.length]);
   const [amountInput, setAmountInput] = useState<string>('');
   const [category, setCategory] = useState<string>(PETTY_CASH_CATEGORIES[0]);
   const [scannedItems, setScannedItems] = useState<ScannedReceiptLineItem[]>(
@@ -211,16 +232,38 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
     e.preventDefault();
     setFormError('');
 
-    if (activeEvent.eventId === 'evt_none') {
-      setFormError('Pilih Event aktif terlebih dahulu.');
-      return;
-    }
-    if (activeEvent.is_completed) {
+    if (!canInputPettyCash) {
       setFormError(
-        'Event ini sudah ditutup (is_completed = true). Penambahan struk dikunci.'
+        'Akses input Petty Cash hanya tersedia untuk Pemegang Dana (Exec, Finance, Admin, PM, atau PIC).'
       );
       return;
     }
+
+    const isCreatingNewEvent =
+      formEventChoice === '__NEW_EVENT__' ||
+      (activeEvent.eventId === 'evt_none' && visibleEvents.length === 0);
+
+    const cleanCustomEventName = customEventName.trim();
+    if (isCreatingNewEvent) {
+      if (!cleanCustomEventName) {
+        setFormError('Nama Event baru wajib diisi.');
+        return;
+      }
+    } else {
+      const targetEv =
+        visibleEvents.find((ev) => ev.eventId === formEventChoice) || activeEvent;
+      if (!targetEv || targetEv.eventId === 'evt_none') {
+        setFormError('Pilih Event atau masukkan Nama Event baru terlebih dahulu.');
+        return;
+      }
+      if (targetEv.is_completed) {
+        setFormError(
+          'Event ini sudah ditutup (is_completed = true). Penambahan struk dikunci.'
+        );
+        return;
+      }
+    }
+
     if (!receiptFile && !receiptPreviewUrl) {
       setFormError('Wajib melampirkan foto struk asli terlebih dahulu.');
       return;
@@ -236,8 +279,13 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
       return;
     }
 
+    const parsedCustomBudget = parseIdrCurrencyAmount(customEventBudget);
+
     try {
       await onSubmitExpense({
+        selectedEventId: isCreatingNewEvent ? '__NEW_EVENT__' : formEventChoice,
+        customEventName: isCreatingNewEvent ? cleanCustomEventName : undefined,
+        customEventBudget: isCreatingNewEvent ? parsedCustomBudget : undefined,
         merchant: cleanMerchant,
         receiptDate: receiptDate || toJakartaDateKey(new Date()),
         amount: cleanAmount,
@@ -253,6 +301,8 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
       setReceiptLabel('');
       setMerchant('');
       setAmountInput('');
+      setCustomEventName('');
+      setCustomEventBudget('');
       setScannedItems([]);
       setRawOcrText('');
       setScanSummaryMsg('');
@@ -343,9 +393,9 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
           </h1>
         </div>
 
-        {/* Action Buttons: Super Approver can Create Event; Authorized PIC & Super Approver can Export Excel & PDF */}
+        {/* Action Buttons: Fund Holders (Exec, Finance, Admin, PM, PIC) can Create Event & Export Excel/PDF */}
         <div className="flex flex-wrap items-center gap-2">
-          {hasFullAccess && (
+          {canInputPettyCash && (
             <button
               type="button"
               data-testid="open-input-dana-event-btn"
@@ -389,49 +439,67 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
         </div>
       </div>
 
-      {/* Empty State: Informative Status for Unassigned Staff vs Super Approver Blank State */}
-      {visibleEvents.length === 0 ? (
+      {/* Restricted Notice for non-holder general staff */}
+      {!canInputPettyCash ? (
         <div
-          data-testid="petty-cash-no-assigned-events-rbac"
+          data-testid="petty-cash-restricted-holder-notice"
           className={`p-6 md:p-8 rounded-2xl border text-center space-y-3 ${
-            hasFullAccess
-              ? surfaceCard
-              : isDark
-              ? 'border-sky-500/30 bg-sky-500/10 text-slate-100'
-              : 'border-sky-300 bg-sky-50 text-slate-900'
+            isDark
+              ? 'border-amber-500/30 bg-amber-500/10 text-slate-100'
+              : 'border-amber-300 bg-amber-50 text-slate-900'
           }`}
         >
-          <div className="w-12 h-12 rounded-2xl bg-[#00B4D8]/15 border border-[#00B4D8]/30 flex items-center justify-center text-[#00B4D8] mx-auto">
-            <Info className="w-6 h-6" />
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 mx-auto">
+            <Lock className="w-6 h-6" />
           </div>
           <h2 className="text-sm md:text-base font-bold font-display">
-            {hasFullAccess
-              ? 'Belum Ada Event Petty Cash yang Dibuat'
-              : 'Belum Ada Event Petty Cash Aktif untuk Akun Anda'}
+            Akses Terbatas — Khusus Pemegang Dana Petty Cash
           </h2>
           <p className={`text-xs max-w-xl mx-auto leading-relaxed ${mutedText}`}>
-            {hasFullAccess ? (
-              <>
-                Klik tombol <strong>Buat Event Petty Cash</strong> di kanan atas
-                untuk menambahkan event baru, menetapkan plafon{' '}
-                <code>approved_budget</code>, dan memilih personel lapangan (
-                <code>authorized_personnel</code>).
-              </>
-            ) : (
-              <>
-                Saat ini akun <strong>{currentUser.name}</strong> (
-                <code>{currentUser.email}</code>) belum didaftarkan pada daftar{' '}
-                <code>authorized_personnel</code> event aktif. Hubungi{' '}
-                <strong>Finance (Ita)</strong>, <strong>Pak Rio</strong>, atau{' '}
-                <strong>Ibu Hilda</strong> apabila Anda bertugas memegang dana
-                operasional event.
-              </>
-            )}
+            Akun <strong>{currentUser.name}</strong> ({currentUser.role}) tidak
+            terdaftar sebagai pemegang dana Petty Cash (<strong>Exec</strong>,{' '}
+            <strong>Finance</strong>, <strong>Admin</strong>,{' '}
+            <strong>PM</strong>, atau <strong>PIC</strong>). Hubungi Finance
+            atau Project Manager jika Anda ditugaskan memegang dana event.
           </p>
         </div>
-      ) : (
+      ) : null}
+
+      {/* Empty State: Informative Status when Holder has no events yet (still allows creating / typing Event Name below) */}
+      {canInputPettyCash && visibleEvents.length === 0 && (
+        <div
+          data-testid="petty-cash-no-assigned-events-rbac"
+          className={`p-5 md:p-6 rounded-2xl border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${surfaceCard}`}
+        >
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[#00B4D8]/15 border border-[#00B4D8]/30 flex items-center justify-center text-[#00B4D8] shrink-0">
+              <Info className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-sm font-bold font-display">
+                Belum Ada Event Petty Cash Tercatat untuk Akun Anda
+              </h2>
+              <p className={`text-xs mt-0.5 leading-relaxed ${mutedText}`}>
+                Anda dapat langsung menginput <strong>Nama Event Baru</strong> pada form transaksi di bawah atau klik <strong>Buat Event Petty Cash</strong>.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCreateEventModal}
+            className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 inline-flex items-center gap-1.5 shrink-0 cursor-pointer"
+          >
+            <PlusCircle className="w-4 h-4" />
+            <span>Buat Event Baru</span>
+          </button>
+        </div>
+      )}
+
+      {canInputPettyCash && (
         <>
-          {/* Over-Budget Alert Banner */}
+          {visibleEvents.length > 0 && (
+            <>
+              {/* Over-Budget Alert Banner */}
           {isOverBudget && (
             <div
               data-testid="petty-cash-overbudget-alert"
@@ -619,9 +687,11 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
               </div>
             </div>
           </div>
+            </>
+          )}
 
-          {/* Real Side-by-Side Receipt Scanner & Verification Card (Active Event Only) */}
-          {activeEvent.is_completed ? (
+          {/* Real Side-by-Side Receipt Scanner & Verification Card */}
+          {activeEvent.is_completed && formEventChoice !== '__NEW_EVENT__' ? (
             <div
               data-testid="petty-cash-event-completed-locked"
               className={`p-5 rounded-2xl border flex flex-col sm:flex-row items-center justify-between gap-4 ${surfaceCard}`}
@@ -863,6 +933,82 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
 
                 {/* RIGHT COLUMN: Editable Verification Form */}
                 <div className="lg:col-span-7 space-y-3.5">
+                  {/* Nama Event Selector / Custom Event Input (Open for Exec, Finance, Admin, PM & PIC) */}
+                  <div className="space-y-2 p-3 rounded-xl border border-[#00B4D8]/30 bg-[#00B4D8]/5">
+                    <label
+                      htmlFor="pc-form-event-select"
+                      className="block text-xs font-semibold text-[#00B4D8]"
+                    >
+                      Nama Event Petty Cash *
+                    </label>
+                    <select
+                      id="pc-form-event-select"
+                      data-testid="pc-form-event-select"
+                      value={formEventChoice}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setFormEventChoice(val);
+                        if (val !== '__NEW_EVENT__' && val !== 'evt_none') {
+                          onSelectEvent(val);
+                        }
+                      }}
+                      className={`w-full px-3 py-2 rounded-lg text-xs font-semibold border ${inputCls}`}
+                    >
+                      {visibleEvents
+                        .filter((ev) => !ev.is_completed)
+                        .map((ev) => (
+                          <option key={ev.eventId} value={ev.eventId}>
+                            {ev.event_name || ev.eventName}
+                          </option>
+                        ))}
+                      <option value="__NEW_EVENT__">
+                        + Input Nama Event Baru...
+                      </option>
+                    </select>
+
+                    {(formEventChoice === '__NEW_EVENT__' ||
+                      visibleEvents.filter((ev) => !ev.is_completed).length === 0) && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                        <div>
+                          <label
+                            htmlFor="pc-custom-event-name-input"
+                            className="block text-[11px] font-semibold mb-1"
+                          >
+                            Ketik Nama Event Baru *
+                          </label>
+                          <input
+                            id="pc-custom-event-name-input"
+                            data-testid="pc-custom-event-name-input"
+                            type="text"
+                            required
+                            value={customEventName}
+                            onChange={(e) => setCustomEventName(e.target.value)}
+                            placeholder="Contoh: Roadshow Event Surabaya"
+                            className={`w-full px-3 py-2 rounded-lg text-xs border ${inputCls}`}
+                          />
+                        </div>
+                        <div>
+                          <label
+                            htmlFor="pc-custom-event-budget-input"
+                            className="block text-[11px] font-semibold mb-1"
+                          >
+                            Plafon Dana Event (Opsional, IDR)
+                          </label>
+                          <input
+                            id="pc-custom-event-budget-input"
+                            data-testid="pc-custom-event-budget-input"
+                            type="text"
+                            inputMode="numeric"
+                            value={customEventBudget}
+                            onChange={(e) => setCustomEventBudget(e.target.value)}
+                            placeholder="Contoh: 10000000"
+                            className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div>
                     <label
                       htmlFor="pc-merchant-input"

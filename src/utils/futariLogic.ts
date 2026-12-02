@@ -6221,6 +6221,78 @@ export function hasGlobalPettyCashAccess(
 }
 
 /**
+ * Petty Cash Fund Holder Check (`isPettyCashFundHolder` / `Pemegang Dana Petty Cash`):
+ * Returns `true` if user is allowed to access the Petty Cash input form and select/create Event Names:
+ * - `exec` / Manajemen, Finance & Dev (`hasGlobalPettyCashAccess`)
+ * - `admin` (role/division Admin)
+ * - `pm` (Project Manager / Jr Project Manager)
+ * - `pic` (Person In Charge / Team Leader / PIC, OR assigned to at least 1 event in `authorized_personnel`)
+ * General staff outside these roles/assignments return `false`.
+ */
+export function isPettyCashFundHolder(
+  user:
+    | {
+        id?: string | number | null;
+        staffId?: string | null;
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        accessLevel?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined,
+  visibleEvents: EventBudgetRecord[] = []
+): boolean {
+  if (!user) return false;
+  if (hasGlobalPettyCashAccess(user)) return true;
+
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+
+  const isAdmin =
+    roleNorm === 'admin' ||
+    roleNorm.includes('admin') ||
+    divNorm === 'admin_finance';
+  const isPm =
+    roleNorm === 'pm' ||
+    roleNorm.includes('project manager') ||
+    divNorm === 'pm';
+  const isPic =
+    roleNorm === 'pic' ||
+    roleNorm.includes('pic') ||
+    roleNorm.includes('person in charge') ||
+    divNorm === 'pic_tl' ||
+    divLabelNorm.includes('pic');
+
+  if (isAdmin || isPm || isPic) return true;
+
+  // Also allow any user explicitly assigned as PIC / authorized_personnel on an event
+  return Array.isArray(visibleEvents) && visibleEvents.length > 0;
+}
+
+export function canCreatePettyCashEvent(
+  user:
+    | {
+        id?: string | number | null;
+        staffId?: string | null;
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        accessLevel?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined,
+  visibleEvents: EventBudgetRecord[] = []
+): boolean {
+  return isPettyCashFundHolder(user, visibleEvents);
+}
+
+/**
  * Strict RBAC for `pc_events` visibility & input authorization:
  * Returns true IF:
  * a) User is a Super Approver (`hasGlobalPettyCashAccess`: Nugi, Pak Rio, Ibu Hilda, Finance/Ita).

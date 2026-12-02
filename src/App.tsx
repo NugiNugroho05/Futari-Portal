@@ -153,6 +153,7 @@ import {
   PcTransactionRow,
   hasGlobalRoleAccess,
   hasGlobalPettyCashAccess,
+  isPettyCashFundHolder,
   canUserAccessPcEvent,
   filterAccessiblePcEvents,
   mapPcEventRowToEventBudgetRecord,
@@ -1421,6 +1422,11 @@ export default function App() {
   const visibleEventsList = useMemo(
     () => filterAccessiblePcEvents(currentUser, eventsList, staffList),
     [currentUser, eventsList, staffList]
+  );
+
+  const canInputPettyCash = useMemo(
+    () => isPettyCashFundHolder(currentUser, visibleEventsList),
+    [currentUser, visibleEventsList]
   );
 
   const activeEventBudget = useMemo<EventBudgetRecord>(() => {
@@ -3931,7 +3937,7 @@ export default function App() {
   };
 
   const handleOpenCreatePcEventModal = () => {
-    if (!hasFullPettyCashAccess) return;
+    if (!canInputPettyCash) return;
     setBudgetEventNameInput('');
     setBudgetInvolvedStaffIds(
       currentUser.staffId ? [currentUser.staffId] : []
@@ -3948,9 +3954,9 @@ export default function App() {
   const handleSaveApprovedBudget = async (e: React.FormEvent) => {
     e.preventDefault();
     setBudgetModalError('');
-    if (!hasFullPettyCashAccess) {
+    if (!canInputPettyCash) {
       setBudgetModalError(
-        'Hanya Super Approver (Finance, Pak Rio, Ibu Hilda, atau Nugi) yang berwenang membuat Event Petty Cash baru.'
+        'Akses pembuatan Event Petty Cash hanya untuk Pemegang Dana (Exec, Finance, Admin, PM, atau PIC).'
       );
       return;
     }
@@ -4116,12 +4122,84 @@ export default function App() {
   const handleSubmitPettyCashFromScanner = async (
     input: SubmitPettyCashExpenseInput
   ) => {
-    if (activeEventBudget.eventId === 'evt_none') {
+    if (!canInputPettyCash) {
       throw new Error(
-        'Silakan pilih atau buat Event Petty Cash terlebih dahulu.'
+        'Akses input Petty Cash hanya tersedia untuk Pemegang Dana (Exec, Finance, Admin, PM, atau PIC).'
       );
     }
-    if (activeEventBudget.is_completed) {
+
+    const submitterEmail = (
+      currentUser.email ||
+      currentUser.name ||
+      ''
+    )
+      .trim()
+      .toLowerCase();
+
+    let targetEvent: EventBudgetRecord | undefined =
+      input.selectedEventId &&
+      input.selectedEventId !== '__NEW_EVENT__' &&
+      input.selectedEventId !== 'evt_none'
+        ? visibleEventsList.find((ev) => ev.eventId === input.selectedEventId)
+        : activeEventBudget.eventId !== 'evt_none'
+        ? activeEventBudget
+        : undefined;
+
+    // If user typed a new Nama Event directly in the form, create it in `pc_events` first
+    const cleanCustomEventName = (input.customEventName || '').trim();
+    if (input.selectedEventId === '__NEW_EVENT__' || cleanCustomEventName) {
+      if (!cleanCustomEventName) {
+        throw new Error('Nama Event baru wajib diisi.');
+      }
+      const customBudget = Math.max(0, Math.round(Number(input.customEventBudget) || 0));
+      const { data: createdEvData, error: createdEvErr } = await supabase
+        .from('pc_events')
+        .insert([
+          {
+            event_name: cleanCustomEventName,
+            created_by: submitterEmail,
+            authorized_personnel: submitterEmail ? [submitterEmail] : [],
+            is_completed: false,
+            approved_budget: customBudget,
+          },
+        ])
+        .select(
+          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget'
+        )
+        .single();
+
+      if (createdEvErr) {
+        throw new Error(
+          `Gagal menyimpan Nama Event baru ke pc_events: ${createdEvErr.message}`
+        );
+      }
+
+      const createdRow: PcEventRow = createdEvData
+        ? (createdEvData as PcEventRow)
+        : {
+            id: `evt_${Date.now()}`,
+            event_name: cleanCustomEventName,
+            created_by: submitterEmail,
+            authorized_personnel: submitterEmail ? [submitterEmail] : [],
+            is_completed: false,
+            approved_budget: customBudget,
+          };
+
+      targetEvent = mapPcEventRowToEventBudgetRecord(
+        createdRow,
+        staffList,
+        customBudget
+      );
+      setEventsList((prev) => [targetEvent!, ...prev]);
+      setSelectedEventId(targetEvent.eventId);
+    }
+
+    if (!targetEvent || targetEvent.eventId === 'evt_none') {
+      throw new Error(
+        'Silakan pilih atau input Nama Event Petty Cash terlebih dahulu.'
+      );
+    }
+    if (targetEvent.is_completed) {
       throw new Error(
         'Event ini telah ditandai selesai (is_completed = true). Penambahan struk baru dikunci.'
       );
@@ -4129,12 +4207,11 @@ export default function App() {
 
     const isAuthorizedForActiveEvent =
       hasFullPettyCashAccess ||
-      visibleEventsList.some(
-        (ev) => ev.eventId === activeEventBudget.eventId
-      );
+      canInputPettyCash ||
+      visibleEventsList.some((ev) => ev.eventId === targetEvent!.eventId);
     if (!isAuthorizedForActiveEvent) {
       throw new Error(
-        'Anda tidak terdaftar dalam authorized_personnel untuk event ini.'
+        'Anda tidak terdaftar sebagai pemegang dana / authorized_personnel untuk event ini.'
       );
     }
 
@@ -4151,15 +4228,10 @@ export default function App() {
 
     setIsSubmittingPcTransaction(true);
     try {
-      const rawEventId = activeEventBudget.id ?? activeEventBudget.eventId;
+      const rawEventId = targetEvent.id ?? targetEvent.eventId;
       const dbEventId = /^\d+$/.test(String(rawEventId))
         ? Number(rawEventId)
         : rawEventId;
-      const submitterEmail = (
-        currentUser.email ||
-        currentUser.name ||
-        ''
-      ).trim();
 
       let finalReceiptUrl =
         input.previewDataUrl ||
@@ -4227,7 +4299,7 @@ export default function App() {
 
       const newRecord = mapPcTransactionRowToPettyCashRecord(
         createdRow,
-        activeEventBudget
+        targetEvent
       );
 
       setPettyCashList((prev) => [newRecord, ...prev]);
@@ -8090,6 +8162,7 @@ export default function App() {
             <PettyCashTab
               currentUser={currentUser}
               hasFullAccess={hasFullPettyCashAccess}
+              canInputPettyCash={canInputPettyCash}
               visibleEvents={visibleEventsList}
               activeEvent={activeEventBudget}
               activeExpenses={activeEventExpenses}
@@ -8537,8 +8610,8 @@ export default function App() {
         isDark={isDark}
       />
 
-      {/* Create Master Event (`pc_events`) Modal — Super Approver Only (`event_name`, `created_by`, `authorized_personnel` JSONB, `approved_budget`) */}
-      {isBudgetModalOpen && hasFullPettyCashAccess && (
+      {/* Create Master Event (`pc_events`) Modal — Open to Fund Holders (Exec, Finance, Admin, PM, PIC) */}
+      {isBudgetModalOpen && canInputPettyCash && (
         <div
           role="dialog"
           aria-modal="true"
