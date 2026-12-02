@@ -4474,6 +4474,103 @@ export function getJakartaHour(date: Date = new Date()): number {
   return date.getHours();
 }
 
+export const AUTO_CHECKOUT_SYSTEM_NOTE = 'Auto Check-Out oleh Sistem';
+
+/**
+ * Determines whether the 10-minute inactivity auto-logout should be enabled.
+ * Enabled ONLY for Desktop / Laptop web browsers; disabled on Mobile (Android/iOS)
+ * and when running as an installed PWA (`display-mode: standalone` / `fullscreen`).
+ */
+export function shouldEnableIdleAutoLogout(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return false;
+  }
+  const nav = navigator as Navigator & { standalone?: boolean };
+  const isStandalonePwa =
+    (typeof window.matchMedia === 'function' &&
+      (window.matchMedia('(display-mode: standalone)').matches ||
+        window.matchMedia('(display-mode: fullscreen)').matches)) ||
+    nav.standalone === true ||
+    (typeof document !== 'undefined' &&
+      document.referrer.startsWith('android-app://'));
+
+  if (isStandalonePwa) return false;
+
+  const ua = navigator.userAgent || '';
+  const isMobileUa =
+    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
+      ua
+    ) ||
+    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+
+  if (isMobileUa) return false;
+
+  return true;
+}
+
+/**
+ * Returns `true` if the attendance record was automatically closed by the system
+ * (e.g. `notes` contains `"Auto Check-Out oleh Sistem"`).
+ */
+export function isAutoCheckOutRecord(
+  log: Pick<
+    AttendanceRecord,
+    'notes' | 'task_description' | 'overtimeNote'
+  >
+): boolean {
+  const combined = `${log.notes || ''} ${log.task_description || ''} ${
+    log.overtimeNote || ''
+  }`.toLowerCase();
+  return combined.includes('auto check-out');
+}
+
+/**
+ * Returns `true` if the employee completed a manual Clock-Out with verified selfie/GPS evidence.
+ */
+export function isVerifiedClockOutRecord(
+  log: Pick<
+    AttendanceRecord,
+    | 'notes'
+    | 'task_description'
+    | 'overtimeNote'
+    | 'checkOutTime'
+    | 'checkOutPhotoUrl'
+    | 'check_out_lat'
+    | 'check_out_lng'
+  >
+): boolean {
+  const outTime = (log.checkOutTime || '').trim();
+  if (!outTime || outTime === '-' || outTime.toLowerCase() === 'active') {
+    return false;
+  }
+  if (isAutoCheckOutRecord(log)) return false;
+  const hasPhoto = Boolean((log.checkOutPhotoUrl || '').trim());
+  const hasGps =
+    typeof log.check_out_lat === 'number' &&
+    typeof log.check_out_lng === 'number';
+  return hasPhoto || hasGps;
+}
+
+/**
+ * Returns the Clock-Out verification badge label for Audit, Rekap, and PDF/Excel exports.
+ */
+export function getClockOutVerificationBadgeLabel(
+  log: Pick<
+    AttendanceRecord,
+    | 'notes'
+    | 'task_description'
+    | 'overtimeNote'
+    | 'checkOutTime'
+    | 'checkOutPhotoUrl'
+    | 'check_out_lat'
+    | 'check_out_lng'
+  >
+): 'Auto Check-Out' | 'Clock-Out Terverifikasi' | null {
+  if (isAutoCheckOutRecord(log)) return 'Auto Check-Out';
+  if (isVerifiedClockOutRecord(log)) return 'Clock-Out Terverifikasi';
+  return null;
+}
+
 /**
  * Resolves the "Deskripsi Pekerjaan" (Jobdesk) text for exports & report tables.
  * STRICTLY sourced from `task_description` (falling back to `notes` or legacy in-memory `overtimeNote`

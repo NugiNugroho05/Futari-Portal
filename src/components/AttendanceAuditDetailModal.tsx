@@ -19,6 +19,7 @@ import {
   formatJakartaTimeWithSecondsLabel,
   formatOfficialAttendanceStatus,
   getAttendanceJobDescription,
+  getClockOutVerificationBadgeLabel,
   recalculateAttendanceRecordMetrics,
 } from '../utils/futariLogic';
 
@@ -90,6 +91,7 @@ export const AttendanceAuditDetailModal: React.FC<
   );
   const distanceLabel = formatDistanceLabel(distanceMeters);
   const jobDesc = getAttendanceJobDescription(log);
+  const clockOutBadge = getClockOutVerificationBadgeLabel(log);
 
   const modalShellCls = isDark
     ? 'bg-slate-900 border-slate-700 text-slate-100'
@@ -128,6 +130,18 @@ export const AttendanceAuditDetailModal: React.FC<
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                 {officialStatus}
               </span>
+              {clockOutBadge && (
+                <span
+                  data-testid="audit-clockout-verification-badge"
+                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                    clockOutBadge === 'Auto Check-Out'
+                      ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                      : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                  }`}
+                >
+                  {clockOutBadge}
+                </span>
+              )}
               {distanceLabel && (
                 <span
                   data-testid="audit-gps-distance-badge"
@@ -303,13 +317,17 @@ export const AttendanceAuditDetailModal: React.FC<
                     </div>
                   </div>
                   <span
-                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                      log.checkOutTime
-                        ? 'bg-emerald-500/15 text-emerald-400'
-                        : 'bg-amber-500/15 text-amber-300'
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                      clockOutBadge === 'Auto Check-Out'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : clockOutBadge === 'Clock-Out Terverifikasi'
+                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                        : log.checkOutTime
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
                     }`}
                   >
-                    {log.checkOutTime ? log.mode : 'ACTIVE'}
+                    {clockOutBadge || (log.checkOutTime ? log.mode : 'ACTIVE')}
                   </span>
                 </div>
 

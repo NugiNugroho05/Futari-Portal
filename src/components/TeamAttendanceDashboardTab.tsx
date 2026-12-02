@@ -44,6 +44,7 @@ import {
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
   getAttendanceJobDescription,
+  getClockOutVerificationBadgeLabel,
   buildGoogleMapsCoordinateUrl,
   toJakartaDateKey,
 } from '../utils/futariLogic';
@@ -1066,6 +1067,23 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                                   </span>
                                   <span className="text-slate-500 mx-1">→</span>
                                   <span className="text-slate-300">{log.checkOutTime || '-'}</span>
+                                  {(() => {
+                                    const outBadge = getClockOutVerificationBadgeLabel(log);
+                                    if (!outBadge) return null;
+                                    return (
+                                      <div className="mt-1">
+                                        <span
+                                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                                            outBadge === 'Auto Check-Out'
+                                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                              : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                          }`}
+                                        >
+                                          {outBadge}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                 </td>
                                 <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#00B4D8] whitespace-nowrap">
                                   {log.regularHours ?? calculateRegularWorkingHours(log.checkInTime, log.checkOutTime, log.date)} Jam

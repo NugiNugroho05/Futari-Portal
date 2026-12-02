@@ -44,6 +44,8 @@ import {
   Coffee,
   Play,
   ChevronDown,
+  Bell,
+  BellRing,
 } from 'lucide-react';
 import {
   INITIAL_FUTARI_STAFF,
@@ -186,6 +188,9 @@ import {
   canApproveLeave,
   isVehicleApprover,
   sanitizeAvatarOutfitForUser,
+  shouldEnableIdleAutoLogout,
+  AUTO_CHECKOUT_SYSTEM_NOTE,
+  getClockOutVerificationBadgeLabel,
   BreakModeType,
   normalizeBreakMode,
   formatBreakModeLabel,
@@ -203,6 +208,12 @@ import {
   createGoogleCalendarEvent,
 } from './services/workspaceApi';
 import {
+  getNotificationPermissionStatus,
+  isPushNotificationSupported,
+  requestAndSubscribePushNotification,
+  showLocalPwaNotification,
+} from './services/pwaNotifications';
+import {
   PettyCashTab,
   SubmitPettyCashExpenseInput,
   UpdatePettyCashExpenseInput,
@@ -216,6 +227,7 @@ import {
 import { AttendanceAuditDetailModal } from './components/AttendanceAuditDetailModal';
 import { AttendanceReportViewerModal } from './components/AttendanceReportViewerModal';
 import { LeaveCalendarTab } from './components/LeaveCalendarTab';
+import { PwaInstallBanner } from './components/PwaInstallBanner';
 import { ProfileTab } from './components/ProfileTab';
 import { UserManagementTab } from './components/UserManagementTab';
 import { SopManagementTab } from './components/SopManagementTab';
@@ -798,9 +810,58 @@ export default function App() {
   const personnelSupportsBreakColRef = useRef<boolean>(true);
   const attendanceSupportsBreakColRef = useRef<boolean>(true);
   const lastLocalBreakActionAtRef = useRef<number>(0);
+  const hasRunAutoCheckoutRef = useRef<boolean>(false);
+
+  // Auto Check-Out System (Pak Rio's directive):
+  // Calls Supabase RPC `run_auto_checkout` on app load (+ client-side fallback)
+  // to close any previous-day open sessions (clock_out_time IS NULL) at 18:00 WIB
+  // with `notes = "Auto Check-Out oleh Sistem"`, without blocking today's Check-In.
+  const runAutoCheckOutSystem = async () => {
+    if (hasRunAutoCheckoutRef.current) return;
+    hasRunAutoCheckoutRef.current = true;
+
+    try {
+      await supabase.rpc('run_auto_checkout');
+    } catch {
+      // Fallback handled below if RPC is unavailable
+    }
+
+    try {
+      const todayWib = toJakartaDateKey(new Date());
+      const { data: openRows, error } = await supabase
+        .from('attendance')
+        .select('id, check_in_time, notes')
+        .is('clock_out_time', null);
+
+      if (error || !Array.isArray(openRows) || openRows.length === 0) return;
+
+      for (const row of openRows) {
+        if (!row.check_in_time) continue;
+        const parsedIn = new Date(row.check_in_time);
+        if (Number.isNaN(parsedIn.getTime())) continue;
+        const rowDateWib = toJakartaDateKey(parsedIn);
+        if (rowDateWib < todayWib) {
+          const autoOutIso = `${rowDateWib}T18:00:00+07:00`;
+          const mergedNotes = row.notes
+            ? `${row.notes} | ${AUTO_CHECKOUT_SYSTEM_NOTE}`
+            : AUTO_CHECKOUT_SYSTEM_NOTE;
+          await supabase
+            .from('attendance')
+            .update({
+              clock_out_time: autoOutIso,
+              notes: mergedNotes,
+            })
+            .eq('id', row.id);
+        }
+      }
+    } catch {
+      // Ignore if offline
+    }
+  };
 
   const fetchAttendanceFromSupabase = async () => {
     try {
+      await runAutoCheckOutSystem();
       const { data, error } = await supabase
         .from('attendance')
         .select('*')
@@ -1052,6 +1113,60 @@ export default function App() {
     };
   }, [staffList, currentUser.email]);
 
+  // Sync ?tab= query param and Service Worker `OPEN_PORTAL_TAB` notification clicks
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const validTabs: NavTab[] = [
+      'home',
+      'attendance',
+      'team_attendance',
+      'pettycash',
+      'sop',
+      'fleet',
+      'tasks',
+      'leave',
+      'profile',
+      'user_management',
+    ];
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab') as NavTab | null;
+    if (tabParam && validTabs.includes(tabParam)) {
+      setActiveTab(tabParam);
+    }
+
+    if ('serviceWorker' in navigator) {
+      const handleSwMessage = (event: MessageEvent) => {
+        if (
+          event.data?.type === 'OPEN_PORTAL_TAB' &&
+          validTabs.includes(event.data.tab)
+        ) {
+          setActiveTab(event.data.tab as NavTab);
+        }
+      };
+      navigator.serviceWorker.addEventListener('message', handleSwMessage);
+      return () => {
+        navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+      };
+    }
+  }, []);
+
+  // PWA Notification State & 17:15 WIB Clock-Out Reminder (Zero Email)
+  const [pwaNotifPerm, setPwaNotifPerm] = useState(
+    () => getNotificationPermissionStatus()
+  );
+
+  const handleTogglePhonePwaNotifications = async () => {
+    const res = await requestAndSubscribePushNotification(
+      currentUser.email || loginEmail || ''
+    );
+    setPwaNotifPerm(res.permission);
+    showToast({
+      type: res.ok ? 'success' : 'warning',
+      title: res.ok ? 'Notifikasi HP Aktif' : 'Izin Notifikasi HP',
+      message: res.message,
+    });
+  };
+
   // Realtime subscription to `leave_requests`, `vehicle_bookings`, and `vehicles` in Supabase
   useEffect(() => {
     const leaveAndFleetChannel = supabase
@@ -1059,15 +1174,51 @@ export default function App() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'leave_requests' },
-        () => {
+        (payload: any) => {
           fetchLeaveRequestsFromSupabase();
+          if (payload?.eventType === 'UPDATE' && payload?.new) {
+            const newSt = String(payload.new.status || '').toUpperCase();
+            if (newSt === 'APPROVED' || newSt === 'REJECTED') {
+              const empName = String(payload.new.employee_name || '').trim().toLowerCase();
+              const curName = (currentUser.name || '').trim().toLowerCase();
+              if (empName && curName && empName === curName) {
+                void showLocalPwaNotification({
+                  title:
+                    newSt === 'APPROVED'
+                      ? 'Pengajuan Izin/Cuti Disetujui'
+                      : 'Pengajuan Izin/Cuti Ditolak',
+                  body: `Pengajuan ${payload.new.request_type || 'Izin'} (${payload.new.start_date || ''}) berstatus ${newSt}.`,
+                  tag: `leave-${payload.new.id}`,
+                  tab: 'attendance',
+                });
+              }
+            }
+          }
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'vehicle_bookings' },
-        () => {
+        (payload: any) => {
           fetchVehicleBookingsFromSupabase();
+          if (payload?.eventType === 'UPDATE' && payload?.new) {
+            const newSt = String(payload.new.approval_status || '').toUpperCase();
+            if (newSt === 'APPROVED' || newSt === 'REJECTED') {
+              const rowEmail = String(payload.new.email || '').trim().toLowerCase();
+              const curEmail = (currentUser.email || '').trim().toLowerCase();
+              if (rowEmail && curEmail && rowEmail === curEmail) {
+                void showLocalPwaNotification({
+                  title:
+                    newSt === 'APPROVED'
+                      ? 'Booking Kendaraan Disetujui'
+                      : 'Booking Kendaraan Ditolak',
+                  body: `${payload.new.vehicle || 'Unit Operasional'} (${payload.new.purpose || ''}) berstatus ${newSt}.`,
+                  tag: `vehicle-${payload.new.id}`,
+                  tab: 'fleet',
+                });
+              }
+            }
+          }
         }
       )
       .on(
@@ -1465,6 +1616,39 @@ export default function App() {
   const isCurrentUserCheckedInWfo = Boolean(
     activeCurrentUserCheckIn && activeCurrentUserCheckIn.mode === 'WFO'
   );
+
+  // 17:15 WIB PWA Reminder Notification for staff still Checked-In (Zero Email)
+  useEffect(() => {
+    if (!isAuthenticated || !activeCurrentUserCheckIn) return;
+    if (activeCurrentUserCheckIn.status !== 'checked_in') return;
+    if (activeCurrentUserCheckIn.checkOutTime) return;
+
+    const nowWibHHMM = formatJakartaTimeHHMM(currentTime);
+    const todayWib = toJakartaDateKey(currentTime);
+    if (nowWibHHMM < '17:15' || nowWibHHMM >= '18:00') return;
+
+    const userEmail = (currentUser.email || '').trim().toLowerCase();
+    const reminderKey = `pitifutari_1715_reminder_${todayWib}_${userEmail}`;
+    try {
+      if (window.localStorage.getItem(reminderKey) === '1') return;
+      window.localStorage.setItem(reminderKey, '1');
+    } catch {
+      // Proceed if localStorage unavailable
+    }
+
+    showToast({
+      type: 'warning',
+      title: 'Pengingat Clock-Out (17:15 WIB)',
+      message:
+        'Anda masih tercatat Checked-In. Lakukan Clock-Out manual jika pekerjaan selesai sebelum Auto Check-Out sistem berjalan.',
+    });
+    void showLocalPwaNotification({
+      title: 'Pengingat Clock-Out (17:15 WIB)',
+      body: 'Anda masih tercatat Checked-In. Jangan lupa lakukan Clock-Out manual & isi deskripsi pekerjaan.',
+      tag: `checkout-1715-${todayWib}`,
+      tab: 'attendance',
+    });
+  }, [isAuthenticated, activeCurrentUserCheckIn, currentTime, currentUser.email]);
 
   const [isBreakMenuOpen, setIsBreakMenuOpen] = useState<boolean>(false);
   const [localBreakByEmail, setLocalBreakByEmail] = useState<
@@ -1931,10 +2115,9 @@ export default function App() {
   }, []);
 
   // 10-Minute Inactivity Auto-Logout (Idle Detection: 600,000 ms)
-  // Tracks global user activity: mousemove, keydown, scroll, and touchstart.
-  // Resets timer on activity. If idle for 10 minutes, triggers sign-out, clears state, and returns to Login.
+  // Active ONLY on Desktop / Laptop browsers; disabled on Mobile (Android/iOS) & PWA standalone mode.
   useEffect(() => {
-    if (!isAuthenticated) return;
+    if (!isAuthenticated || !shouldEnableIdleAutoLogout()) return;
 
     const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes (600,000 ms)
     let timeoutId: number | null = null;
@@ -4415,6 +4598,15 @@ export default function App() {
           : 'Pengajuan Izin Ditolak (REJECTED)',
       message: `Single-Approval oleh ${currentUser.name} berhasil dicatat dan pengajuan selesai diproses.`,
     });
+    void showLocalPwaNotification({
+      title:
+        decision === 'APPROVED'
+          ? 'Pengajuan Izin Disetujui'
+          : 'Pengajuan Izin Ditolak',
+      body: `Status pengajuan izin telah diperbarui menjadi ${decision} oleh ${currentUser.name}.`,
+      tag: `leave-decision-${leaveId}`,
+      tab: 'attendance',
+    });
   };
 
   const handleSubmitLeaveRequest = async (
@@ -4723,6 +4915,20 @@ export default function App() {
       title: `Booking Kendaraan Diperbarui (${updatedApprovalStatus})`,
       message: `Jadwal kendaraan (${updatedVehicle}) berhasil diperbarui oleh ${currentUser.name}.`,
     });
+    if (
+      updatedApprovalStatus === 'APPROVED' ||
+      updatedApprovalStatus === 'REJECTED'
+    ) {
+      void showLocalPwaNotification({
+        title:
+          updatedApprovalStatus === 'APPROVED'
+            ? 'Booking Kendaraan Disetujui'
+            : 'Booking Kendaraan Ditolak',
+        body: `${updatedVehicle} (${updatedPurpose}) berstatus ${updatedApprovalStatus}.`,
+        tag: `vehicle-decision-${bookingId}`,
+        tab: 'fleet',
+      });
+    }
   };
 
   const handleDeleteVehicleBooking = async (bookingId: string) => {
@@ -5897,8 +6103,39 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 3: Theme Toggle */}
+          {/* Zone 3: PWA Notification Bell (Mobile/Desktop) + Theme Toggle */}
           <div className="flex items-center gap-2 shrink-0">
+            {isPushNotificationSupported() && (
+              <button
+                type="button"
+                onClick={handleTogglePhonePwaNotifications}
+                aria-label="Aktifkan Notifikasi HP"
+                data-testid="header-enable-notifications-btn"
+                title={
+                  pwaNotifPerm === 'granted'
+                    ? 'Notifikasi HP Aktif'
+                    : 'Aktifkan Notifikasi HP'
+                }
+                className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  pwaNotifPerm === 'granted'
+                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                    : isDark
+                    ? 'border-[#00B4D8]/40 bg-slate-900/80 text-[#00B4D8] hover:bg-slate-800'
+                    : 'border-sky-300 bg-sky-50 text-[#0277BD] hover:bg-sky-100'
+                }`}
+              >
+                {pwaNotifPerm === 'granted' ? (
+                  <BellRing className="w-3.5 h-3.5" />
+                ) : (
+                  <Bell className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden lg:inline">
+                  {pwaNotifPerm === 'granted'
+                    ? 'Notif HP Aktif'
+                    : 'Aktifkan Notifikasi HP'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsDark((prev) => !prev)}
@@ -7670,7 +7907,22 @@ export default function App() {
                                 </span>
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                                {log.checkOutTime || 'Active'}
+                                <div>{log.checkOutTime || 'Active'}</div>
+                                {(() => {
+                                  const outBadge = getClockOutVerificationBadgeLabel(log);
+                                  if (!outBadge) return null;
+                                  return (
+                                    <span
+                                      className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                        outBadge === 'Auto Check-Out'
+                                          ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                                          : 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                                      }`}
+                                    >
+                                      {outBadge}
+                                    </span>
+                                  );
+                                })()}
                               </td>
                               <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                                 <span className="font-semibold text-[#00B4D8]">
@@ -8438,6 +8690,9 @@ export default function App() {
         onSubmitRequest={handleCreateLeaveRequestFromModal}
         isDark={isDark}
       />
+
+      {/* Mobile PWA Install Banner (Android Chrome beforeinstallprompt + iOS Safari guide) */}
+      <PwaInstallBanner isDark={isDark} />
     </div>
   );
 }

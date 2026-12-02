@@ -16,6 +16,7 @@ import {
   getAttendanceJobDescription,
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
+  getClockOutVerificationBadgeLabel,
 } from '../utils/futariLogic';
 import { supabase } from '../supabaseClient';
 
@@ -34,6 +35,96 @@ export interface WorkspaceExportResult {
   cloudUrl?: string;
   localFileName: string;
   summaryMessage: string;
+}
+
+/**
+ * Cross-platform mobile-safe file download helper for Android Chrome, Android TWA/WebView,
+ * iOS Safari, and desktop browsers.
+ * - Uses explicit MIME-typed Blob + `URL.createObjectURL` + `<a download>` attached to `document.body`
+ *   with a generous 10s `setTimeout` before `URL.revokeObjectURL` so Android DownloadManager never fails.
+ * - Falls back to `navigator.share({ files })` or `window.open` when running inside restricted mobile WebViews
+ *   or browsers that block `<a download>` on `blob:` URLs.
+ */
+export async function triggerCrossPlatformFileDownload(
+  blob: Blob,
+  fileName: string
+): Promise<void> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return;
+
+  const url = URL.createObjectURL(blob);
+  const ua = window.navigator?.userAgent || '';
+  const isAndroidWebView =
+    /; wv\)/i.test(ua) ||
+    (/Android/i.test(ua) && /Version\/[\d.]+/i.test(ua) && !/Chrome\/[\d.]+ Mobile/i.test(ua));
+  const isIosStandalone =
+    /iPad|iPhone|iPod/i.test(ua) &&
+    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
+  const supportsAnchorDownload = 'download' in HTMLAnchorElement.prototype;
+
+  let downloadTriggered = false;
+
+  if (supportsAnchorDownload && !isAndroidWebView && !isIosStandalone) {
+    try {
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.rel = 'noopener noreferrer';
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      downloadTriggered = true;
+    } catch {
+      downloadTriggered = false;
+    }
+  }
+
+  if (!downloadTriggered) {
+    let shared = false;
+    try {
+      const nav = window.navigator as Navigator & {
+        canShare?: (data?: ShareData) => boolean;
+      };
+      if (typeof File !== 'undefined' && typeof nav?.share === 'function') {
+        const file = new File([blob], fileName, {
+          type: blob.type || 'application/octet-stream',
+        });
+        if (!nav.canShare || nav.canShare({ files: [file] })) {
+          await nav.share({
+            files: [file],
+            title: fileName,
+          });
+          shared = true;
+        }
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        shared = true; // User cancelled share sheet intentionally
+      }
+    }
+
+    if (!shared) {
+      const opened = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!opened && supportsAnchorDownload) {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fileName;
+        a.rel = 'noopener noreferrer';
+        a.style.display = 'none';
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      }
+    }
+  }
+
+  setTimeout(() => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore cleanup errors
+    }
+  }, 10000);
 }
 
 function loadImageElement(src: string): Promise<HTMLImageElement | null> {
@@ -578,9 +669,23 @@ async function renderMultiPageAttendancePdf(
           cellX + 8,
           y + 28
         );
-        ctx.fillStyle = '#334155';
-        ctx.font = '12.5px monospace';
-        ctx.fillText(`Out: ${log.checkOutTime || '-'}`, cellX + 8, y + 50);
+        const outBadge = getClockOutVerificationBadgeLabel(log);
+        ctx.fillStyle =
+          outBadge === 'Auto Check-Out'
+            ? '#b45309'
+            : outBadge === 'Clock-Out Terverifikasi'
+            ? '#047857'
+            : '#334155';
+        ctx.font = outBadge ? 'bold 11.5px monospace' : '12.5px monospace';
+        ctx.fillText(
+          outBadge
+            ? `Out: ${log.checkOutTime || '-'} (${
+                outBadge === 'Auto Check-Out' ? 'Auto' : 'Verified'
+              })`
+            : `Out: ${log.checkOutTime || '-'}`,
+          cellX + 8,
+          y + 50
+        );
         cellX += colWidths[2];
 
         // 4. Jam Kerja & Jam Lembur (>=20:00 / Weekend >=17:00)
@@ -994,14 +1099,7 @@ export async function exportMonthlyAttendanceReportPDF(
       const blob = new Blob([pdfBytes as unknown as BlobPart], {
         type: 'application/pdf',
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = localFileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      await triggerCrossPlatformFileDownload(blob, localFileName);
     }
   }
 
@@ -1331,11 +1429,15 @@ export async function exportMonthlyAttendanceReportExcel(
       log.photoDataUrl || log.checkOutPhotoUrl || log.leaveAttachmentUrl
     );
 
+    const outBadge = getClockOutVerificationBadgeLabel(log);
+    const jamOutExcelText = outBadge
+      ? `${log.checkOutTime || '-'}\n[${outBadge}]`
+      : log.checkOutTime || '-';
     row.values = [
       log.date,
       statusLabel,
       jamInLabel,
-      log.checkOutTime || '-',
+      jamOutExcelText,
       hoursText,
       getAttendanceJobDescription(log),
       log.photoDataUrl ? '' : '-',
@@ -1491,14 +1593,7 @@ export async function exportMonthlyAttendanceReportExcel(
     const blob = new Blob([xlsxBuffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = localFileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2500);
+    await triggerCrossPlatformFileDownload(blob, localFileName);
   }
 
   return {
@@ -1884,14 +1979,7 @@ export async function exportPettyCashExcelWithImages(
     const blob = new Blob([xlsxBuffer], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = localFileName;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    setTimeout(() => URL.revokeObjectURL(url), 2500);
+    await triggerCrossPlatformFileDownload(blob, localFileName);
   }
 
   return {
@@ -2395,14 +2483,7 @@ export async function exportPettyCashReportPDF(
       const blob = new Blob([pdfBytes as unknown as BlobPart], {
         type: 'application/pdf',
       });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = localFileName;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 2500);
+      await triggerCrossPlatformFileDownload(blob, localFileName);
     }
   }
 

@@ -26,7 +26,14 @@ import {
   EyeOff,
   Trash2,
   RotateCcw,
+  Bell,
+  BellRing,
 } from 'lucide-react';
+import {
+  getNotificationPermissionStatus,
+  isPushNotificationSupported,
+  requestAndSubscribePushNotification,
+} from '../services/pwaNotifications';
 import { supabase } from '../supabaseClient';
 import {
   StaffMemberRecord,
@@ -357,6 +364,25 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [saveProfileError, setSaveProfileError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
+  const [notifPermission, setNotifPermission] = useState(
+    () => getNotificationPermissionStatus()
+  );
+  const [isSubscribingPush, setIsSubscribingPush] = useState<boolean>(false);
+  const [pushFeedback, setPushFeedback] = useState<string>('');
+
+  const handleEnablePhoneNotifications = async () => {
+    setIsSubscribingPush(true);
+    setPushFeedback('');
+    try {
+      const res = await requestAndSubscribePushNotification(
+        currentUser.email || ''
+      );
+      setNotifPermission(res.permission);
+      setPushFeedback(res.message);
+    } finally {
+      setIsSubscribingPush(false);
+    }
+  };
 
   // Password visibility toggle state
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -887,8 +913,51 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
             <FileDown className="w-4 h-4" />
             <span>Lihat &amp; Unduh Laporan Absensi (PDF)</span>
           </button>
+
+          {isPushNotificationSupported() && (
+            <button
+              type="button"
+              data-testid="enable-phone-notifications-btn"
+              disabled={isSubscribingPush}
+              onClick={handleEnablePhoneNotifications}
+              className={`px-3 py-1.5 md:px-3.5 md:py-2.5 rounded-xl text-[11px] md:text-xs font-semibold border flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+                notifPermission === 'granted'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
+                  : 'border-[#00B4D8]/50 bg-[#00B4D8]/15 text-[#00B4D8] hover:bg-[#00B4D8]/25'
+              }`}
+            >
+              {notifPermission === 'granted' ? (
+                <BellRing className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Bell className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span>
+                {isSubscribingPush
+                  ? 'Mengaktifkan...'
+                  : notifPermission === 'granted'
+                  ? 'Notifikasi HP Aktif'
+                  : 'Aktifkan Notifikasi HP'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
+
+      {pushFeedback && (
+        <div
+          data-testid="push-notification-feedback"
+          className="p-3 rounded-xl border border-[#00B4D8]/40 bg-[#00B4D8]/10 text-xs text-[#00B4D8] flex items-center justify-between gap-2"
+        >
+          <span>{pushFeedback}</span>
+          <button
+            type="button"
+            onClick={() => setPushFeedback('')}
+            className="text-[11px] underline shrink-0 cursor-pointer"
+          >
+            Tutup
+          </button>
+        </div>
+      )}
 
       {/* Save Error Banner */}
       <AnimatePresence>

@@ -24,6 +24,7 @@ import {
   formatBranchDisplay,
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
+  getClockOutVerificationBadgeLabel,
   buildGoogleMapsCoordinateUrl,
 } from '../utils/futariLogic';
 
@@ -424,6 +425,21 @@ export const AttendanceReportViewerModal: React.FC<AttendanceReportViewerModalPr
                                 {log.checkOutTime || '-'}
                               </span>
                             </div>
+                            {(() => {
+                              const outBadge = getClockOutVerificationBadgeLabel(log);
+                              if (!outBadge) return null;
+                              return (
+                                <span
+                                  className={`inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-bold border ${
+                                    outBadge === 'Auto Check-Out'
+                                      ? 'bg-amber-100 text-amber-800 border-amber-300'
+                                      : 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                                  }`}
+                                >
+                                  {outBadge}
+                                </span>
+                              );
+                            })()}
                           </td>
                           <td className="py-2.5 px-2.5 border border-slate-200 text-right font-mono text-[11px] whitespace-nowrap">
                             <div className="font-bold text-[#0277BD]">
