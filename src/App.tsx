@@ -188,7 +188,6 @@ import {
   canApproveLeave,
   isVehicleApprover,
   sanitizeAvatarOutfitForUser,
-  shouldEnableIdleAutoLogout,
   AUTO_CHECKOUT_SYSTEM_NOTE,
   getClockOutVerificationBadgeLabel,
   BreakModeType,
@@ -369,6 +368,7 @@ export default function App() {
   // Login Form State (Empty by default — no hardcoded mock credentials)
   const [loginEmail, setLoginEmail] = useState<string>('');
   const [loginPassword, setLoginPassword] = useState<string>('');
+  const [rememberMe, setRememberMe] = useState<boolean>(true);
   const [loginError, setLoginError] = useState<string>('');
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
 
@@ -2029,6 +2029,29 @@ export default function App() {
       }
 
       try {
+        // If user previously logged in WITHOUT "Remember Me" and closed the browser/tab,
+        // sessionStorage marker will be gone while localStorage flag is '0' -> sign out automatically.
+        let shouldClearEphemeral = false;
+        try {
+          const rememberFlag = window.localStorage.getItem('pitifutari_remember_me');
+          const hasTabMarker =
+            window.sessionStorage.getItem('pitifutari_ephemeral_session') === '1';
+          if (rememberFlag === '0' && !hasTabMarker) {
+            shouldClearEphemeral = true;
+          }
+        } catch {
+          // Ignore storage read errors
+        }
+
+        if (shouldClearEphemeral) {
+          await supabase.auth.signOut().catch(() => {});
+          try {
+            window.localStorage.removeItem('pitifutari_remember_me');
+          } catch {
+            // Ignore
+          }
+        }
+
         const { data: sessionData } = await supabase.auth.getSession();
         const activeUser = sessionData?.session?.user;
         if (activeUser?.email && isMounted) {
@@ -2113,55 +2136,6 @@ export default function App() {
       subscription.unsubscribe();
     };
   }, []);
-
-  // 10-Minute Inactivity Auto-Logout (Idle Detection: 600,000 ms)
-  // Active ONLY on Desktop / Laptop browsers; disabled on Mobile (Android/iOS) & PWA standalone mode.
-  useEffect(() => {
-    if (!isAuthenticated || !shouldEnableIdleAutoLogout()) return;
-
-    const INACTIVITY_TIMEOUT_MS = 10 * 60 * 1000; // 10 minutes (600,000 ms)
-    let timeoutId: number | null = null;
-
-    const handleAutoLogout = async () => {
-      try {
-        await supabase.auth.signOut();
-      } catch {
-        // Continue clearing local state regardless
-      }
-      setCurrentUserProfile(null);
-      setUserRole('');
-      setIsAuthenticated(false);
-      setIsMobileMenuOpen(false);
-      setLoginError('Sesi Anda telah berakhir karena tidak ada aktivitas selama 10 menit. Silakan login kembali.');
-    };
-
-    const resetTimer = () => {
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-      timeoutId = window.setTimeout(handleAutoLogout, INACTIVITY_TIMEOUT_MS);
-    };
-
-    const activityEvents = ['mousemove', 'keydown', 'scroll', 'touchstart'] as const;
-
-    // Attach passive global event listeners
-    activityEvents.forEach((eventName) => {
-      window.addEventListener(eventName, resetTimer, { passive: true });
-    });
-
-    // Initialize timer on mount or authentication
-    resetTimer();
-
-    // Clean up event listeners and timer to avoid memory leaks
-    return () => {
-      if (timeoutId !== null) {
-        window.clearTimeout(timeoutId);
-      }
-      activityEvents.forEach((eventName) => {
-        window.removeEventListener(eventName, resetTimer);
-      });
-    };
-  }, [isAuthenticated]);
 
   // 1. "Masuk (Login)" using Supabase Auth signInWithPassword + Fetching User Details from `personnel` Table
   const handleEmailLogin = async (e: React.FormEvent) => {
@@ -2283,6 +2257,19 @@ export default function App() {
       );
 
       if (resolvedStaff) {
+        try {
+          window.localStorage.setItem(
+            'pitifutari_remember_me',
+            rememberMe ? '1' : '0'
+          );
+          if (rememberMe) {
+            window.sessionStorage.removeItem('pitifutari_ephemeral_session');
+          } else {
+            window.sessionStorage.setItem('pitifutari_ephemeral_session', '1');
+          }
+        } catch {
+          // Ignore storage errors
+        }
         triggerSplashTransition();
         await preloadInitialPortalData();
         setIsAuthenticated(true);
@@ -5750,6 +5737,23 @@ export default function App() {
                 </p>
               )}
 
+              <label
+                htmlFor="login-remember-me"
+                className="flex items-center gap-2 text-xs cursor-pointer select-none"
+              >
+                <input
+                  id="login-remember-me"
+                  data-testid="login-remember-me-checkbox"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-600 text-[#00B4D8] focus:ring-[#00B4D8]"
+                />
+                <span className={mutedText}>
+                  Remember Me (Tetap login hingga Logout manual)
+                </span>
+              </label>
+
               <div className="pt-1">
                 <button
                   type="submit"
@@ -6023,6 +6027,12 @@ export default function App() {
           <button
             type="button"
             onClick={() => {
+              try {
+                window.localStorage.removeItem('pitifutari_remember_me');
+                window.sessionStorage.removeItem('pitifutari_ephemeral_session');
+              } catch {
+                // Ignore
+              }
               supabase.auth.signOut().catch(() => {});
               setCurrentUserProfile(null);
               setUserRole('Unassigned');
@@ -6043,24 +6053,24 @@ export default function App() {
 
       {/* Main Content Wrapper */}
       <div className="flex-1 md:pl-64 lg:pl-72 flex flex-col min-h-screen pb-8 min-w-0">
-        {/* Top Bar Contract — STRICT SINGLE LOGO PER THEME + GLASSMORPHISM */}
+        {/* Top Bar Contract — STRICT SINGLE LOGO PER THEME + GLASSMORPHISM + iOS SAFE AREA */}
         <header
           data-testid="top-glass-navbar"
-          className={`no-print sticky top-0 z-30 flex items-center justify-between gap-2 sm:gap-4 px-4 md:px-8 py-3 border-b ${
+          className={`no-print sticky top-0 z-40 flex items-center justify-between gap-2 sm:gap-4 px-4 md:px-8 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 min-h-[calc(3.5rem+env(safe-area-inset-top))] border-b ${
             isDark
               ? 'bg-slate-900/60 backdrop-blur-md border-slate-700/50 shadow-2xl'
               : 'bg-white/70 backdrop-blur-md border-white/40 shadow-lg'
           }`}
         >
           {/* Zone 1: Sleek Mobile Hamburger Menu Button + Single Unconditional Futari Logo */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="relative z-50 flex items-center gap-2.5 shrink-0">
             <button
               type="button"
               data-testid="mobile-hamburger-menu-btn"
               aria-label="Open Mobile Navigation Drawer"
               aria-expanded={isMobileMenuOpen}
               onClick={() => setIsMobileMenuOpen((prev) => !prev)}
-              className={`md:hidden p-2 rounded-xl border transition-colors cursor-pointer ${
+              className={`relative z-50 md:hidden p-2 rounded-xl border transition-colors cursor-pointer ${
                 isDark
                   ? 'border-slate-700/60 bg-slate-900/70 text-[#00B4D8] hover:bg-slate-800'
                   : 'border-slate-300/70 bg-white/80 text-[#0277BD] hover:bg-slate-100'
@@ -6179,7 +6189,7 @@ export default function App() {
                 aria-label="Close Mobile Navigation Drawer Backdrop"
               />
 
-              {/* Left Slide-In Navigation Drawer */}
+              {/* Left Slide-In Navigation Drawer with iOS Safe Area Top & Bottom */}
               <motion.aside
                 key="mobile-left-drawer"
                 data-testid="mobile-left-drawer"
@@ -6188,7 +6198,7 @@ export default function App() {
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
                 transition={{ type: 'tween', duration: 0.28, ease: 'easeOut' }}
-                className={`relative z-10 w-72 max-w-[82vw] h-full flex flex-col justify-between p-4 overflow-y-auto border-r ${
+                className={`relative z-10 w-72 max-w-[82vw] h-full flex flex-col justify-between px-4 pt-[max(env(safe-area-inset-top),1rem)] pb-[max(env(safe-area-inset-bottom),1rem)] overflow-y-auto border-r ${
                   isDark
                     ? 'bg-slate-900/90 backdrop-blur-md border-slate-700/50 shadow-2xl text-slate-100'
                     : 'bg-white/90 backdrop-blur-md border-white/40 shadow-2xl text-slate-900'
@@ -6318,6 +6328,12 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      try {
+                        window.localStorage.removeItem('pitifutari_remember_me');
+                        window.sessionStorage.removeItem('pitifutari_ephemeral_session');
+                      } catch {
+                        // Ignore
+                      }
                       supabase.auth.signOut().catch(() => {});
                       setCurrentUserProfile(null);
                       setUserRole('Unassigned');

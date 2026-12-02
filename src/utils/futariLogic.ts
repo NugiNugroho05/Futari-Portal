@@ -4477,38 +4477,6 @@ export function getJakartaHour(date: Date = new Date()): number {
 export const AUTO_CHECKOUT_SYSTEM_NOTE = 'Auto Check-Out oleh Sistem';
 
 /**
- * Determines whether the 10-minute inactivity auto-logout should be enabled.
- * Enabled ONLY for Desktop / Laptop web browsers; disabled on Mobile (Android/iOS)
- * and when running as an installed PWA (`display-mode: standalone` / `fullscreen`).
- */
-export function shouldEnableIdleAutoLogout(): boolean {
-  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
-    return false;
-  }
-  const nav = navigator as Navigator & { standalone?: boolean };
-  const isStandalonePwa =
-    (typeof window.matchMedia === 'function' &&
-      (window.matchMedia('(display-mode: standalone)').matches ||
-        window.matchMedia('(display-mode: fullscreen)').matches)) ||
-    nav.standalone === true ||
-    (typeof document !== 'undefined' &&
-      document.referrer.startsWith('android-app://'));
-
-  if (isStandalonePwa) return false;
-
-  const ua = navigator.userAgent || '';
-  const isMobileUa =
-    /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile/i.test(
-      ua
-    ) ||
-    (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
-
-  if (isMobileUa) return false;
-
-  return true;
-}
-
-/**
  * Returns `true` if the attendance record was automatically closed by the system
  * (e.g. `notes` contains `"Auto Check-Out oleh Sistem"`).
  */

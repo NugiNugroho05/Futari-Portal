@@ -21,16 +21,16 @@ export const supabaseAnonKey =
     (process.env.VITE_SUPABASE_ANON_KEY || process.env.REACT_APP_SUPABASE_ANON_KEY)) ||
   'sb_publishable_Br5TOaZXU2H5IvUPdI1qQQ_sivwPP47';
 
-// Configure storage to use window.sessionStorage instead of localStorage so that
-// session is destroyed when the browser or tab is closed, preventing auto-login.
-const browserSessionStorage =
-  typeof window !== 'undefined' && window.sessionStorage
-    ? window.sessionStorage
+// Configure storage to use window.localStorage with persistSession & autoRefreshToken
+// so "Remember Me" keeps users signed in until they manually log out.
+const browserPersistentStorage =
+  typeof window !== 'undefined' && window.localStorage
+    ? window.localStorage
     : undefined;
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: {
-    storage: browserSessionStorage,
+    storage: browserPersistentStorage,
     autoRefreshToken: true,
     persistSession: true,
     detectSessionInUrl: true,
