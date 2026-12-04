@@ -246,7 +246,7 @@ export const SopManagementTab: React.FC<SopManagementTabProps> = ({
               />
             </div>
 
-            <div>
+            <div className="min-w-0 w-full overflow-hidden">
               <label
                 htmlFor="sop-date-input"
                 className="block text-xs font-semibold text-[#00B4D8] mb-1"
@@ -259,7 +259,7 @@ export const SopManagementTab: React.FC<SopManagementTabProps> = ({
                 type="date"
                 value={dateInput}
                 onChange={(e) => setDateInput(e.target.value)}
-                className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${
+                className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${
                   isDark
                     ? 'bg-slate-950 border-slate-700 text-white'
                     : 'bg-slate-50 border-slate-300 text-slate-900'

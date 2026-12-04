@@ -5691,10 +5691,10 @@ export default function App() {
         <style data-testid="futari-custom-scrollbar-style">{customScrollbarStyles}</style>
         {/* Top Bar on Login — STRICT SINGLE LOGO PER THEME */}
         <header
-          className={`flex items-center justify-between gap-4 px-4 sm:px-6 py-4 border-b backdrop-blur-md ${
+          className={`sticky top-0 z-40 flex items-center justify-between gap-4 px-4 sm:px-6 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-3 border-b ${
             isDark
-              ? 'border-slate-700/50 bg-slate-900/60 shadow-2xl'
-              : 'border-white/40 bg-white/70 shadow-lg'
+              ? 'border-slate-800 bg-[#0f172a]'
+              : 'border-slate-200 bg-white'
           }`}
         >
           <div className="flex items-center gap-3 shrink-0">
@@ -6128,10 +6128,10 @@ export default function App() {
         {/* Top Bar Contract — STRICT SINGLE LOGO PER THEME + GLASSMORPHISM + iOS SAFE AREA */}
         <header
           data-testid="top-glass-navbar"
-          className={`no-print sticky top-0 z-40 flex items-center justify-between gap-2 sm:gap-4 px-4 md:px-8 pt-[max(env(safe-area-inset-top),0.75rem)] pb-3 min-h-[calc(3.5rem+env(safe-area-inset-top))] border-b ${
+          className={`no-print sticky top-0 z-40 flex items-center justify-between gap-2 sm:gap-4 px-4 md:px-8 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-3 min-h-[calc(3.5rem+env(safe-area-inset-top))] border-b ${
             isDark
-              ? 'bg-slate-900/60 backdrop-blur-md border-slate-700/50 shadow-2xl'
-              : 'bg-white/70 backdrop-blur-md border-white/40 shadow-lg'
+              ? 'bg-[#0f172a] border-slate-800'
+              : 'bg-white border-slate-200'
           }`}
         >
           {/* Zone 1: Sleek Mobile Hamburger Menu Button + Single Unconditional Futari Logo */}
@@ -7208,14 +7208,14 @@ export default function App() {
                       </select>
 
                       {selectedPayrollPeriodId === 'CUSTOM' && (
-                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 overflow-hidden">
                           <input
                             type="date"
                             aria-label="Tanggal Mulai Kustom Absensi"
                             data-testid="attendance-custom-start-date"
                             value={customPeriodStartDate}
                             onChange={(e) => setCustomPeriodStartDate(e.target.value)}
-                            className={`w-full sm:w-auto px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                            className={`w-full sm:w-auto max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
                               isDark
                                 ? 'bg-slate-900 border-slate-700 text-white'
                                 : 'bg-white border-slate-300 text-slate-900'
@@ -7228,7 +7228,7 @@ export default function App() {
                             data-testid="attendance-custom-end-date"
                             value={customPeriodEndDate}
                             onChange={(e) => setCustomPeriodEndDate(e.target.value)}
-                            className={`w-full sm:w-auto px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                            className={`w-full sm:w-auto max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
                               isDark
                                 ? 'bg-slate-900 border-slate-700 text-white'
                                 : 'bg-white border-slate-300 text-slate-900'

@@ -932,7 +932,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                 </div>
 
                 {/* RIGHT COLUMN: Editable Verification Form */}
-                <div className="lg:col-span-7 space-y-3.5">
+                <div className="lg:col-span-7 space-y-3.5 min-w-0 w-full">
                   {/* Nama Event Selector / Custom Event Input (Open for Exec, Finance, Admin, PM & PIC) */}
                   <div className="space-y-2 p-3 rounded-xl border border-[#00B4D8]/30 bg-[#00B4D8]/5">
                     <label
@@ -1027,8 +1027,8 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                     />
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0 w-full">
+                    <div className="min-w-0 w-full overflow-hidden">
                       <label
                         htmlFor="pc-date-input"
                         className="block text-xs font-semibold mb-1"
@@ -1041,7 +1041,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                         required
                         value={receiptDate}
                         onChange={(e) => setReceiptDate(e.target.value)}
-                        className={`w-full max-w-full min-w-0 box-border px-3 py-2.5 rounded-lg text-xs font-mono border ${inputCls}`}
+                        className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2.5 rounded-lg text-xs font-mono border ${inputCls}`}
                       />
                     </div>
 
@@ -1311,8 +1311,8 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 min-w-0 w-full">
+              <div className="min-w-0 w-full overflow-hidden">
                 <label className="block text-xs font-semibold mb-1">
                   Tanggal Struk *
                 </label>
@@ -1321,7 +1321,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                   required
                   value={editDate}
                   onChange={(e) => setEditDate(e.target.value)}
-                  className={`w-full max-w-full min-w-0 box-border px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
+                  className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                 />
               </div>
               <div>

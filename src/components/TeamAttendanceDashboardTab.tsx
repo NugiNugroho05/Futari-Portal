@@ -521,14 +521,14 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
               </select>
 
               {selectedPeriodId === 'CUSTOM' && (
-                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 overflow-hidden">
                   <input
                     type="date"
                     aria-label="Tanggal Mulai Kustom"
                     data-testid="team-custom-start-date"
                     value={customStartDate}
                     onChange={(e) => handleChangeCustomStart(e.target.value)}
-                    className={`w-full sm:w-auto px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                    className={`w-full sm:w-auto max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
                       isDark
                         ? 'bg-slate-950 border-slate-700 text-white'
                         : 'bg-white border-slate-300 text-slate-900'
@@ -541,7 +541,7 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                     data-testid="team-custom-end-date"
                     value={customEndDate}
                     onChange={(e) => handleChangeCustomEnd(e.target.value)}
-                    className={`w-full sm:w-auto px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                    className={`w-full sm:w-auto max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-xl text-xs font-mono border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
                       isDark
                         ? 'bg-slate-950 border-slate-700 text-white'
                         : 'bg-white border-slate-300 text-slate-900'
