@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   Camera,
   Upload,
@@ -18,6 +18,8 @@ import {
   RefreshCw,
   ListChecks,
   Eye,
+  Wallet,
+  History,
 } from 'lucide-react';
 import {
   StaffMemberRecord,
@@ -32,6 +34,7 @@ import {
   ScanReceiptProgress,
   scanReceiptImageWithTesseract,
   parseIdrCurrencyAmount,
+  compressReceiptImageFile,
 } from '../utils/receiptOcrScanner';
 
 export interface SubmitPettyCashExpenseInput {
@@ -59,6 +62,7 @@ interface PettyCashTabProps {
   currentUser: StaffMemberRecord;
   hasFullAccess: boolean;
   canInputPettyCash: boolean;
+  canTopUpBudget: boolean;
   visibleEvents: EventBudgetRecord[];
   activeEvent: EventBudgetRecord;
   activeExpenses: PettyCashRecord[];
@@ -71,10 +75,12 @@ interface PettyCashTabProps {
   isDark: boolean;
   isExporting: boolean;
   isCompletingEvent: boolean;
+  isToppingUpBudget?: boolean;
   isSubmittingTransaction: boolean;
   onSelectEvent: (eventId: string) => void;
   onOpenCreateEventModal: () => void;
   onMarkEventCompleted: () => Promise<void> | void;
+  onTopUpEventBudget: (input: { amountToAdd: number; note: string }) => Promise<void>;
   onDownloadExcel: () => Promise<void> | void;
   onDownloadPdf: () => Promise<void> | void;
   onSubmitExpense: (input: SubmitPettyCashExpenseInput) => Promise<void>;
@@ -87,6 +93,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   currentUser,
   hasFullAccess,
   canInputPettyCash,
+  canTopUpBudget,
   visibleEvents,
   activeEvent,
   activeExpenses,
@@ -94,10 +101,12 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   isDark,
   isExporting,
   isCompletingEvent,
+  isToppingUpBudget = false,
   isSubmittingTransaction,
   onSelectEvent,
   onOpenCreateEventModal,
   onMarkEventCompleted,
+  onTopUpEventBudget,
   onDownloadExcel,
   onDownloadPdf,
   onSubmitExpense,
@@ -157,6 +166,36 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
   const [deletingTxId, setDeletingTxId] = useState<string | null>(null);
 
+  // Top-Up Budget Modal & History State
+  const [showTopUpModal, setShowTopUpModal] = useState<boolean>(false);
+  const [topUpAmountInput, setTopUpAmountInput] = useState<string>('');
+  const [topUpNoteInput, setTopUpNoteInput] = useState<string>('');
+  const [topUpError, setTopUpError] = useState<string>('');
+  const [showTopUpHistory, setShowTopUpHistory] = useState<boolean>(false);
+
+  // In-App Camera Modal Fallback (for mobile/PWA browsers that block capture="environment")
+  const [isInAppCameraOpen, setIsInAppCameraOpen] = useState<boolean>(false);
+  const [inAppCameraError, setInAppCameraError] = useState<string>('');
+  const [isCameraStarting, setIsCameraStarting] = useState<boolean>(false);
+  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
+  const cameraStreamRef = useRef<MediaStream | null>(null);
+
+  const stopInAppCameraStream = () => {
+    if (cameraStreamRef.current) {
+      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
+      cameraStreamRef.current = null;
+    }
+    if (cameraVideoRef.current) {
+      cameraVideoRef.current.srcObject = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      stopInAppCameraStream();
+    };
+  }, []);
+
   const surfaceCard = isDark
     ? 'bg-slate-900/80 border-slate-800 text-slate-100'
     : 'bg-white border-slate-200 text-slate-900 shadow-sm';
@@ -215,17 +254,132 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
     }
   };
 
-  const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const objUrl = URL.createObjectURL(file);
-    setReceiptFile(file);
+  const processAndScanReceiptFile = async (rawFile: File) => {
+    const compressedFile = await compressReceiptImageFile(rawFile);
+    const objUrl = URL.createObjectURL(compressedFile);
+    setReceiptFile(compressedFile);
     setReceiptPreviewUrl(objUrl);
-    setReceiptLabel(file.name);
+    setReceiptLabel(compressedFile.name);
     setScannedItems([]);
     setRawOcrText('');
     setFormError('');
-    void runOcrOnReceipt(file);
+    void runOcrOnReceipt(compressedFile);
+  };
+
+  const handleFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void processAndScanReceiptFile(file);
+  };
+
+  const openInAppReceiptCamera = async () => {
+    setInAppCameraError('');
+    setIsInAppCameraOpen(true);
+    setIsCameraStarting(true);
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        throw new Error(
+          'Browser tidak mendukung akses kamera langsung. Silakan gunakan Pilih Foto Galeri.'
+        );
+      }
+      stopInAppCameraStream();
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { ideal: 'environment' },
+          width: { ideal: 1920 },
+          height: { ideal: 1080 },
+        },
+        audio: false,
+      });
+      cameraStreamRef.current = stream;
+      if (cameraVideoRef.current) {
+        cameraVideoRef.current.srcObject = stream;
+        await cameraVideoRef.current.play().catch(() => {});
+      }
+    } catch (err: any) {
+      setInAppCameraError(
+        err?.message ||
+          'Izin kamera ditolak atau kamera belakang tidak tersedia di perangkat ini.'
+      );
+    } finally {
+      setIsCameraStarting(false);
+    }
+  };
+
+  const handleTriggerCameraCapture = () => {
+    setFormError('');
+    if (cameraInputRef.current) {
+      try {
+        cameraInputRef.current.click();
+        return;
+      } catch {
+        // Fallback below
+      }
+    }
+    void openInAppReceiptCamera();
+  };
+
+  const handleCaptureFromInAppCamera = async () => {
+    const video = cameraVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) {
+      setInAppCameraError('Kamera belum siap. Tunggu sebentar lalu coba lagi.');
+      return;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      setInAppCameraError('Gagal memproses frame kamera.');
+      return;
+    }
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+    canvas.toBlob(
+      (blob) => {
+        if (!blob) {
+          setInAppCameraError('Gagal mengambil gambar dari kamera.');
+          return;
+        }
+        const capturedFile = new File([blob], `struk-kamera-${Date.now()}.jpg`, {
+          type: 'image/jpeg',
+          lastModified: Date.now(),
+        });
+        stopInAppCameraStream();
+        setIsInAppCameraOpen(false);
+        void processAndScanReceiptFile(capturedFile);
+      },
+      'image/jpeg',
+      0.92
+    );
+  };
+
+  const handleCloseInAppCamera = () => {
+    stopInAppCameraStream();
+    setIsInAppCameraOpen(false);
+    setInAppCameraError('');
+  };
+
+  const handleSubmitTopUpBudget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTopUpError('');
+    const parsedAmount = parseIdrCurrencyAmount(topUpAmountInput);
+    if (parsedAmount <= 0) {
+      setTopUpError('Nominal tambahan budget harus lebih besar dari Rp 0.');
+      return;
+    }
+    try {
+      await onTopUpEventBudget({
+        amountToAdd: parsedAmount,
+        note: topUpNoteInput.trim(),
+      });
+      setTopUpAmountInput('');
+      setTopUpNoteInput('');
+      setShowTopUpModal(false);
+    } catch (err: any) {
+      setTopUpError(err?.message || 'Gagal menambahkan budget event.');
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -572,27 +726,44 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                     Dibuat: <strong className="text-[#00B4D8]">{activeEvent.created_by || '-'}</strong>
                   </span>
 
-                  {hasFullAccess && !activeEvent.is_completed && (
-                    <button
-                      type="button"
-                      disabled={isCompletingEvent}
-                      onClick={() => void onMarkEventCompleted()}
-                      data-testid="mark-event-completed-btn"
-                      className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {isCompletingEvent ? 'Menyimpan...' : 'Tutup Event'}
-                      </span>
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {canTopUpBudget && !activeEvent.is_completed && activeEvent.eventId !== 'evt_none' && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTopUpError('');
+                          setShowTopUpModal(true);
+                        }}
+                        data-testid="topup-budget-btn"
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                      >
+                        <Wallet className="w-3.5 h-3.5" />
+                        <span>+ Tambah Budget</span>
+                      </button>
+                    )}
 
-                  {activeEvent.is_completed && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-                      <Lock className="w-3.5 h-3.5" />
-                      <span>Ditutup</span>
-                    </span>
-                  )}
+                    {hasFullAccess && !activeEvent.is_completed && (
+                      <button
+                        type="button"
+                        disabled={isCompletingEvent}
+                        onClick={() => void onMarkEventCompleted()}
+                        data-testid="mark-event-completed-btn"
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>
+                          {isCompletingEvent ? 'Menyimpan...' : 'Tutup Event'}
+                        </span>
+                      </button>
+                    )}
+
+                    {activeEvent.is_completed && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                        <Lock className="w-3.5 h-3.5" />
+                        <span>Ditutup</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <p className="text-[11px] text-[#00B4D8] line-clamp-2 break-words">
@@ -608,19 +779,78 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
             {/* 3 Financial Summary Cards */}
             <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2.5 md:gap-4">
               {/* Approved Budget */}
-              <div className={`p-3.5 md:p-5 rounded-xl border min-w-0 ${surfaceCard}`}>
-                <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
-                  Approved Budget
-                </p>
-                <p
-                  data-testid="approved-budget-display"
-                  className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-[#00B4D8] truncate"
-                >
-                  {formatIDR(summary.approvedBudget)}
-                </p>
-                <p className={`text-[10px] md:text-[11px] mt-1 truncate ${mutedText}`}>
-                  Plafon Dana Event
-                </p>
+              <div className={`p-3.5 md:p-5 rounded-xl border min-w-0 flex flex-col justify-between ${surfaceCard}`}>
+                <div>
+                  <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
+                    Approved Budget
+                  </p>
+                  <p
+                    data-testid="approved-budget-display"
+                    className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-[#00B4D8] truncate"
+                  >
+                    {formatIDR(summary.approvedBudget)}
+                  </p>
+                  <p className={`text-[10px] md:text-[11px] mt-1 truncate ${mutedText}`}>
+                    Plafon Dana Event
+                  </p>
+                </div>
+
+                {Array.isArray(activeEvent.topUpHistory) &&
+                  activeEvent.topUpHistory.length > 0 && (
+                    <div className="mt-2 pt-2 border-t border-slate-700/30">
+                      <button
+                        type="button"
+                        onClick={() => setShowTopUpHistory((prev) => !prev)}
+                        data-testid="topup-history-toggle-btn"
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 hover:bg-[#00B4D8]/25 cursor-pointer"
+                      >
+                        <History className="w-3 h-3" />
+                        <span>
+                          +{activeEvent.topUpHistory.length}x Top-Up (
+                          {formatIDR(
+                            activeEvent.topUpHistory.reduce(
+                              (sum, item) => sum + (Number(item.amount) || 0),
+                              0
+                            )
+                          )}
+                          )
+                        </span>
+                      </button>
+
+                      {showTopUpHistory && (
+                        <div className="mt-2 space-y-1.5 max-h-28 overflow-y-auto pr-1 text-[10px]">
+                          {[...activeEvent.topUpHistory].reverse().map((entry) => (
+                            <div
+                              key={entry.id}
+                              className={`p-1.5 rounded-lg border ${
+                                isDark
+                                  ? 'bg-slate-950/80 border-slate-800 text-slate-300'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-1 font-mono font-bold text-[#00B4D8]">
+                                <span>+{formatIDR(entry.amount)}</span>
+                                <span className="text-[9px] text-slate-400">
+                                  {entry.addedAt
+                                    ? new Date(entry.addedAt).toLocaleDateString('id-ID', {
+                                        day: '2-digit',
+                                        month: 'short',
+                                      })
+                                    : '-'}
+                                </span>
+                              </div>
+                              {entry.note && (
+                                <p className="text-[10px] truncate">{entry.note}</p>
+                              )}
+                              <p className="text-[9px] text-slate-400 truncate">
+                                Oleh: {entry.addedByName || entry.addedByEmail}
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
               </div>
 
               {/* Total Terpakai */}
@@ -726,7 +956,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                 </div>
 
                 {/* Camera & File Upload Triggers */}
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="relative flex flex-wrap items-center gap-2">
                   <input
                     ref={cameraInputRef}
                     id="petty-cash-camera-input"
@@ -734,7 +964,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                     accept="image/*"
                     capture="environment"
                     onChange={handleFileSelected}
-                    className="hidden"
+                    className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
                   />
                   <input
                     ref={galleryInputRef}
@@ -743,17 +973,34 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                     type="file"
                     accept="image/*"
                     onChange={handleFileSelected}
-                    className="hidden"
+                    className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
                   />
 
                   <button
                     type="button"
                     disabled={isScanning || isSubmittingTransaction}
-                    onClick={() => cameraInputRef.current?.click()}
+                    onClick={handleTriggerCameraCapture}
+                    data-testid="petty-cash-camera-btn"
                     className="px-3.5 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 flex items-center gap-1.5 shadow-md cursor-pointer"
                   >
                     <Camera className="w-4 h-4" />
                     <span>Foto Kamera Struk</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isScanning || isSubmittingTransaction}
+                    onClick={() => void openInAppReceiptCamera()}
+                    data-testid="petty-cash-inapp-camera-btn"
+                    title="Gunakan Kamera In-App langsung jika browser memblokir aplikasi kamera HP"
+                    className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                      isDark
+                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
+                        : 'border-cyan-600/30 bg-cyan-50 text-cyan-800 hover:bg-cyan-100'
+                    }`}
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Kamera In-App</span>
                   </button>
 
                   <button
@@ -1376,6 +1623,207 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
               </button>
             </div>
           </form>
+        </div>
+      )}
+      {/* Top-Up / Tambah Budget Modal */}
+      {showTopUpModal && (
+        <div
+          data-testid="topup-budget-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-sm p-4"
+        >
+          <form
+            onSubmit={handleSubmitTopUpBudget}
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl ${surfaceCard}`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#00B4D8]">
+                  Penambahan Plafon Event
+                </span>
+                <h3 className="text-base font-bold font-display">
+                  Tambah Budget Petty Cash
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowTopUpModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div
+              className={`p-3 rounded-xl border text-xs space-y-1 ${
+                isDark
+                  ? 'bg-slate-950/70 border-slate-800'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <p className="font-semibold text-[#00B4D8]">
+                {activeEvent.event_name || activeEvent.eventName}
+              </p>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className={mutedText}>Plafon Saat Ini:</span>
+                <span className="font-mono font-semibold">
+                  {formatIDR(summary.approvedBudget)}
+                </span>
+              </div>
+              <div className="flex items-center justify-between text-[11px]">
+                <span className={mutedText}>Sisa Saldo Saat Ini:</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    summary.remainingBalance < 0 ? 'text-rose-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {formatIDR(summary.remainingBalance)}
+                </span>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="pc-topup-amount-input"
+                className="block text-xs font-semibold mb-1"
+              >
+                Nominal Tambahan Budget (IDR) *
+              </label>
+              <input
+                id="pc-topup-amount-input"
+                data-testid="pc-topup-amount-input"
+                type="number"
+                min={1}
+                step={1000}
+                required
+                value={topUpAmountInput}
+                onChange={(e) => setTopUpAmountInput(e.target.value)}
+                placeholder="Contoh: 1000000"
+                className={`w-full px-3 py-2.5 rounded-lg text-xs font-mono border ${inputCls}`}
+              />
+              {parseIdrCurrencyAmount(topUpAmountInput) > 0 && (
+                <p className="text-[11px] text-[#00B4D8] font-mono mt-1">
+                  Plafon Baru:{' '}
+                  <strong>
+                    {formatIDR(
+                      summary.approvedBudget +
+                        parseIdrCurrencyAmount(topUpAmountInput)
+                    )}
+                  </strong>
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="pc-topup-note-input"
+                className="block text-xs font-semibold mb-1"
+              >
+                Catatan / Keterangan (Opsional)
+              </label>
+              <input
+                id="pc-topup-note-input"
+                data-testid="pc-topup-note-input"
+                type="text"
+                value={topUpNoteInput}
+                onChange={(e) => setTopUpNoteInput(e.target.value)}
+                placeholder="Misal: Top-up tahap 2 dari Finance"
+                className={`w-full px-3 py-2.5 rounded-lg text-xs border ${inputCls}`}
+              />
+            </div>
+
+            {topUpError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {topUpError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowTopUpModal(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={isToppingUpBudget}
+                data-testid="submit-topup-budget-btn"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 cursor-pointer"
+              >
+                {isToppingUpBudget ? 'Menyimpan...' : 'Simpan Tambahan Budget'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* In-App Receipt Camera Modal Fallback */}
+      {isInAppCameraOpen && (
+        <div
+          data-testid="inapp-receipt-camera-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4"
+        >
+          <div className={`w-full max-w-lg rounded-2xl border p-4 space-y-3 shadow-2xl ${surfaceCard}`}>
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#00B4D8]">
+                  Kamera Struk In-App
+                </span>
+                <h3 className="text-sm font-bold">
+                  Arahkan Kamera ke Struk Belanja
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={handleCloseInAppCamera}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="relative rounded-xl overflow-hidden bg-black aspect-[3/4] sm:aspect-video flex items-center justify-center">
+              <video
+                ref={cameraVideoRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+              {isCameraStarting && (
+                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/70 text-xs text-slate-200">
+                  Membuka kamera belakang...
+                </div>
+              )}
+            </div>
+
+            {inAppCameraError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
+                {inAppCameraError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={handleCloseInAppCamera}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                disabled={isCameraStarting || Boolean(inAppCameraError)}
+                onClick={() => void handleCaptureFromInAppCamera()}
+                data-testid="capture-inapp-receipt-btn"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+              >
+                <Camera className="w-4 h-4" />
+                <span>Ambil Foto &amp; Scan OCR</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

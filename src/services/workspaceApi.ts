@@ -1815,7 +1815,32 @@ export async function exportPettyCashExcelWithImages(
     color: { argb: remainingBalance < 0 ? 'FFDC2626' : 'FF047857' },
   };
 
-  worksheet.getRow(5).values = [];
+  const topUpEntries = Array.isArray(eventBudget.topUpHistory)
+    ? eventBudget.topUpHistory
+    : [];
+  if (topUpEntries.length > 0) {
+    const totalTopUp = topUpEntries.reduce((sum, entry) => sum + (Number(entry.amount) || 0), 0);
+    const summaryText = topUpEntries
+      .map((entry) => {
+        const dt = entry.addedAt
+          ? new Date(entry.addedAt).toLocaleDateString('id-ID', {
+              day: '2-digit',
+              month: 'short',
+              year: 'numeric',
+            })
+          : '-';
+        const notePart = entry.note ? ` [${entry.note}]` : '';
+        return `+${formatIDR(entry.amount)} oleh ${entry.addedByName || entry.addedByEmail} (${dt})${notePart}`;
+      })
+      .join(' ; ');
+    worksheet.mergeCells('A5:H5');
+    const topUpCell = worksheet.getCell('A5');
+    topUpCell.value = `Riwayat Top-Up Budget (${topUpEntries.length}x · Total +${formatIDR(totalTopUp)}): ${summaryText}`;
+    topUpCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF0369A1' } };
+    worksheet.getRow(5).alignment = { vertical: 'middle', wrapText: true };
+  } else {
+    worksheet.getRow(5).values = [];
+  }
 
   const headerRowIndex = 6;
   const headerRow = worksheet.getRow(headerRowIndex);
@@ -2072,13 +2097,17 @@ export async function exportPettyCashReportPDF(
     const contentW = width - marginX * 2; // 1128
     const logoImg = await loadImageElement('/logoFUTARI-1_5.png');
 
+    const topUpEntries = Array.isArray(eventBudget.topUpHistory)
+      ? eventBudget.topUpHistory
+      : [];
+    const firstPageLimit = topUpEntries.length > 0 ? 13 : 14;
     const pages: RenderedPdfPageSpec[] = [];
     const chunks: PettyCashRecord[][] = [];
     if (transactionsToExport.length === 0) {
       chunks.push([]);
     } else {
-      chunks.push(transactionsToExport.slice(0, 14));
-      for (let off = 14; off < transactionsToExport.length; off += 20) {
+      chunks.push(transactionsToExport.slice(0, firstPageLimit));
+      for (let off = firstPageLimit; off < transactionsToExport.length; off += 20) {
         chunks.push(transactionsToExport.slice(off, off + 20));
       }
     }
@@ -2209,7 +2238,48 @@ export async function exportPettyCashReportPDF(
         ctx.font = 'bold 19px monospace';
         ctx.fillText(formatIDR(remainingBalance), b3X + 14, y + 56);
 
-        y += boxH + 18;
+        y += boxH + 14;
+
+        if (topUpEntries.length > 0) {
+          const totalTopUp = topUpEntries.reduce(
+            (sum, entry) => sum + (Number(entry.amount) || 0),
+            0
+          );
+          const detailLine = topUpEntries
+            .slice(-2)
+            .map((entry) => {
+              const dt = entry.addedAt
+                ? new Date(entry.addedAt).toLocaleDateString('id-ID', {
+                    day: '2-digit',
+                    month: 'short',
+                    year: 'numeric',
+                  })
+                : '-';
+              const noteStr = entry.note ? ` (${entry.note})` : '';
+              return `+${formatIDR(entry.amount)} oleh ${entry.addedByName || entry.addedByEmail} · ${dt}${noteStr}`;
+            })
+            .join('  |  ');
+
+          ctx.fillStyle = '#f0f9ff';
+          ctx.strokeStyle = '#bae6fd';
+          ctx.lineWidth = 1;
+          ctx.fillRect(marginX, y, contentW, 44);
+          ctx.strokeRect(marginX, y, contentW, 44);
+
+          ctx.fillStyle = '#0369a1';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.fillText(
+            `RIWAYAT TOP-UP PLAFON (${topUpEntries.length}x · TOTAL +${formatIDR(totalTopUp)})`,
+            marginX + 14,
+            y + 17
+          );
+          ctx.fillStyle = '#334155';
+          ctx.font = '11px sans-serif';
+          ctx.fillText(detailLine.slice(0, 130), marginX + 14, y + 34);
+          y += 56;
+        } else {
+          y += 4;
+        }
       }
 
       // Table Header

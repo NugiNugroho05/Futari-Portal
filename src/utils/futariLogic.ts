@@ -209,6 +209,15 @@ export interface AttendanceRecord {
   status: 'checked_in' | 'completed' | 'checked_out';
 }
 
+export interface PettyCashTopUpEntry {
+  id: string;
+  amount: number;
+  note: string;
+  addedByName: string;
+  addedByEmail: string;
+  addedAt: string;
+}
+
 export interface PcEventRow {
   id: string | number;
   event_name: string;
@@ -216,6 +225,7 @@ export interface PcEventRow {
   authorized_personnel: string[]; // JSONB array of emails / names
   is_completed: boolean;
   approved_budget?: number; // int8 column in pc_events
+  top_up_history?: PettyCashTopUpEntry[] | string | null;
   created_at?: string;
 }
 
@@ -262,6 +272,7 @@ export interface EventBudgetRecord {
   authorized_personnel?: string[];
   is_completed?: boolean;
   approved_budget?: number;
+  topUpHistory?: PettyCashTopUpEntry[];
   clientName: string;
   approvedBudget: number;
   location: string;
@@ -6273,6 +6284,60 @@ export function isPettyCashFundHolder(
   return Array.isArray(visibleEvents) && visibleEvents.length > 0;
 }
 
+/**
+ * Petty Cash Budget Top-Up Permission Check (`canTopUpPettyCashBudget`):
+ * Allowed ONLY for: `pm`, `pic`, `admin`, `digital`, `finance`, and `exec` (Super Approver).
+ * Team Leaders (`tl`) without those roles and regular staff return `false`.
+ */
+export function canTopUpPettyCashBudget(
+  user:
+    | {
+        id?: string | number | null;
+        staffId?: string | null;
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        accessLevel?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false;
+  if (hasGlobalPettyCashAccess(user)) return true;
+
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+
+  const isPm =
+    roleNorm === 'pm' ||
+    roleNorm.includes('project manager') ||
+    divNorm === 'pm';
+  const isAdmin =
+    roleNorm === 'admin' ||
+    roleNorm.includes('admin') ||
+    divNorm === 'admin_finance';
+  const isDigital =
+    roleNorm === 'digital' ||
+    roleNorm.includes('digital') ||
+    divNorm === 'digital' ||
+    divLabelNorm.includes('digital');
+
+  const isExplicitTeamLeader =
+    roleNorm === 'tl' ||
+    roleNorm === 'team leader' ||
+    (roleNorm.includes('team leader') && !roleNorm.includes('pic'));
+  const isPic =
+    !isExplicitTeamLeader &&
+    (roleNorm === 'pic' ||
+      roleNorm.includes('person in charge') ||
+      (roleNorm.includes('pic') && !roleNorm.includes('team leader')));
+
+  return isPm || isAdmin || isDigital || isPic;
+}
+
 export function canCreatePettyCashEvent(
   user:
     | {
@@ -6452,6 +6517,18 @@ export function mapPcEventRowToEventBudgetRecord(
       ? row.approved_budget
       : Number(row.approved_budget ?? existingBudget) || 0;
 
+  let parsedTopUpHistory: PettyCashTopUpEntry[] = [];
+  if (Array.isArray(row.top_up_history)) {
+    parsedTopUpHistory = row.top_up_history;
+  } else if (typeof row.top_up_history === 'string' && row.top_up_history.trim()) {
+    try {
+      const parsed = JSON.parse(row.top_up_history);
+      if (Array.isArray(parsed)) parsedTopUpHistory = parsed;
+    } catch {
+      parsedTopUpHistory = [];
+    }
+  }
+
   return {
     id: eventIdStr,
     eventId: eventIdStr,
@@ -6461,6 +6538,7 @@ export function mapPcEventRowToEventBudgetRecord(
     authorized_personnel: rawAuthorized,
     is_completed: Boolean(row.is_completed),
     approved_budget: resolvedBudget,
+    topUpHistory: parsedTopUpHistory,
     clientName: row.is_completed ? 'Selesai (Closed)' : 'Aktif (Open)',
     approvedBudget: resolvedBudget,
     location: 'Operasional Futari',

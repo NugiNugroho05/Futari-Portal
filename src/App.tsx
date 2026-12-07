@@ -151,9 +151,11 @@ import {
   mapVehicleBookingRowToCalendarEvent,
   PcEventRow,
   PcTransactionRow,
+  PettyCashTopUpEntry,
   hasGlobalRoleAccess,
   hasGlobalPettyCashAccess,
   isPettyCashFundHolder,
+  canTopUpPettyCashBudget,
   canUserAccessPcEvent,
   filterAccessiblePcEvents,
   mapPcEventRowToEventBudgetRecord,
@@ -536,8 +538,21 @@ export default function App() {
   const [budgetModalError, setBudgetModalError] = useState<string>('');
   const [isSubmittingPcEvent, setIsSubmittingPcEvent] = useState<boolean>(false);
   const [isCompletingPcEvent, setIsCompletingPcEvent] = useState<boolean>(false);
+  const [isToppingUpPcBudget, setIsToppingUpPcBudget] = useState<boolean>(false);
   const [isSubmittingPcTransaction, setIsSubmittingPcTransaction] =
     useState<boolean>(false);
+
+  // Sync iOS/Android PWA status bar & document background color with active theme
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const targetColor = isDark ? '#08101e' : '#ffffff';
+    document.documentElement.style.backgroundColor = targetColor;
+    document.body.style.backgroundColor = targetColor;
+    const themeMeta = document.querySelector('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.setAttribute('content', targetColor);
+    }
+  }, [isDark]);
 
   // Receipt Detail Modal State (renders real URL.createObjectURL(file) preview)
   const [selectedReceiptDetail, setSelectedReceiptDetail] =
@@ -675,22 +690,58 @@ export default function App() {
   // Fetch Master (`pc_events`) and Detail (`pc_transactions`) from Supabase
   const fetchPettyCashMasterDetailFromSupabase = async () => {
     try {
-      const { data: eventRows, error: eventErr } = await supabase
+      let eventRows: any[] | null = null;
+      let eventErr: any = null;
+
+      const fullQuery = await supabase
         .from('pc_events')
         .select(
-          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget'
+          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget, top_up_history'
         )
         .order('created_at', { ascending: false });
 
+      if (fullQuery.error) {
+        const fallbackQuery = await supabase
+          .from('pc_events')
+          .select(
+            'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget'
+          )
+          .order('created_at', { ascending: false });
+        eventRows = fallbackQuery.data;
+        eventErr = fallbackQuery.error;
+      } else {
+        eventRows = fullQuery.data;
+        eventErr = fullQuery.error;
+      }
+
+      let localTopUpMap: Record<string, PettyCashTopUpEntry[]> = {};
+      try {
+        const rawCached = window.localStorage.getItem('futari_pc_topup_history_v1');
+        if (rawCached) {
+          localTopUpMap = JSON.parse(rawCached) || {};
+        }
+      } catch {
+        localTopUpMap = {};
+      }
+
       let mappedEvents: EventBudgetRecord[] = [];
       if (!eventErr && Array.isArray(eventRows)) {
-        mappedEvents = (eventRows as PcEventRow[]).map((row) =>
-          mapPcEventRowToEventBudgetRecord(
+        mappedEvents = (eventRows as PcEventRow[]).map((row) => {
+          const mapped = mapPcEventRowToEventBudgetRecord(
             row,
             staffList,
             Number(row.approved_budget) || 0
-          )
-        );
+          );
+          const localEntries = localTopUpMap[mapped.eventId];
+          if (
+            (!mapped.topUpHistory || mapped.topUpHistory.length === 0) &&
+            Array.isArray(localEntries) &&
+            localEntries.length > 0
+          ) {
+            return { ...mapped, topUpHistory: localEntries };
+          }
+          return mapped;
+        });
         setEventsList(mappedEvents);
       }
 
@@ -1151,7 +1202,7 @@ export default function App() {
     }
   }, []);
 
-  // PWA Notification State & 17:15 WIB Clock-Out Reminder (Zero Email)
+  // PWA Notification State & 19:45 WIB Weekday Overtime Reminder (Zero Email)
   const [pwaNotifPerm, setPwaNotifPerm] = useState(
     () => getNotificationPermissionStatus()
   );
@@ -1429,6 +1480,11 @@ export default function App() {
     [currentUser, visibleEventsList]
   );
 
+  const canTopUpBudget = useMemo(
+    () => canTopUpPettyCashBudget(currentUser),
+    [currentUser]
+  );
+
   const activeEventBudget = useMemo<EventBudgetRecord>(() => {
     const found =
       visibleEventsList.find((e) => e.eventId === selectedEventId) ||
@@ -1623,18 +1679,21 @@ export default function App() {
     activeCurrentUserCheckIn && activeCurrentUserCheckIn.mode === 'WFO'
   );
 
-  // 17:15 WIB PWA Reminder Notification for staff still Checked-In (Zero Email)
+  // 19:45 WIB Weekday (Mon-Fri) PWA Overtime Reminder Notification for staff still Checked-In
+  // (15 minutes before weekday overtime calculation starts at 20:00 WIB)
   useEffect(() => {
     if (!isAuthenticated || !activeCurrentUserCheckIn) return;
     if (activeCurrentUserCheckIn.status !== 'checked_in') return;
     if (activeCurrentUserCheckIn.checkOutTime) return;
 
-    const nowWibHHMM = formatJakartaTimeHHMM(currentTime);
     const todayWib = toJakartaDateKey(currentTime);
-    if (nowWibHHMM < '17:15' || nowWibHHMM >= '18:00') return;
+    if (isWeekendJakartaDate(todayWib)) return;
+
+    const nowWibHHMM = formatJakartaTimeHHMM(currentTime);
+    if (nowWibHHMM < '19:45' || nowWibHHMM >= '20:00') return;
 
     const userEmail = (currentUser.email || '').trim().toLowerCase();
-    const reminderKey = `pitifutari_1715_reminder_${todayWib}_${userEmail}`;
+    const reminderKey = `pitifutari_1945_overtime_reminder_${todayWib}_${userEmail}`;
     try {
       if (window.localStorage.getItem(reminderKey) === '1') return;
       window.localStorage.setItem(reminderKey, '1');
@@ -1644,14 +1703,14 @@ export default function App() {
 
     showToast({
       type: 'warning',
-      title: 'Pengingat Clock-Out (17:15 WIB)',
+      title: 'Pengingat Lembur Weekday (19:45 WIB)',
       message:
-        'Anda masih tercatat Checked-In. Lakukan Clock-Out manual jika pekerjaan selesai sebelum Auto Check-Out sistem berjalan.',
+        'Anda masih tercatat Checked-In. Jika pekerjaan sudah selesai, segera Clock-Out sebelum pukul 20:00 WIB (awal hitungan lembur weekday).',
     });
     void showLocalPwaNotification({
-      title: 'Pengingat Clock-Out (17:15 WIB)',
-      body: 'Anda masih tercatat Checked-In. Jangan lupa lakukan Clock-Out manual & isi deskripsi pekerjaan.',
-      tag: `checkout-1715-${todayWib}`,
+      title: 'Pengingat Lembur Weekday (19:45 WIB)',
+      body: 'Anda masih tercatat Checked-In (15 menit menuju pukul 20:00 WIB). Segera Clock-Out jika tidak lembur.',
+      tag: `overtime-reminder-1945-${todayWib}`,
       tab: 'attendance',
     });
   }, [isAuthenticated, activeCurrentUserCheckIn, currentTime, currentUser.email]);
@@ -4118,6 +4177,106 @@ export default function App() {
     }
   };
 
+  // 2B. TOP-UP EVENT BUDGET (`+ Tambah Budget / Top-Up` -> increments `approved_budget` & records history)
+  const handleTopUpPettyCashEvent = async (input: {
+    amountToAdd: number;
+    note: string;
+  }) => {
+    if (
+      !canTopUpBudget ||
+      !activeEventBudget ||
+      activeEventBudget.eventId === 'evt_none' ||
+      activeEventBudget.is_completed ||
+      isToppingUpPcBudget
+    ) {
+      return;
+    }
+
+    const cleanAdd = Math.round(Number(input.amountToAdd) || 0);
+    if (cleanAdd <= 0) {
+      throw new Error('Nominal tambahan budget harus lebih dari Rp 0.');
+    }
+
+    const targetEventId = activeEventBudget.id || activeEventBudget.eventId;
+    const dbEventId = /^\d+$/.test(String(targetEventId))
+      ? Number(targetEventId)
+      : targetEventId;
+    const currentBudget =
+      Number(activeEventBudget.approved_budget ?? activeEventBudget.approvedBudget) || 0;
+    const newApprovedBudget = currentBudget + cleanAdd;
+
+    const newEntry: PettyCashTopUpEntry = {
+      id: `topup_${Date.now()}`,
+      amount: cleanAdd,
+      note: input.note.trim(),
+      addedByName: currentUser.name || currentUser.email,
+      addedByEmail: currentUser.email,
+      addedAt: new Date().toISOString(),
+    };
+
+    const existingHistory = Array.isArray(activeEventBudget.topUpHistory)
+      ? activeEventBudget.topUpHistory
+      : [];
+    const updatedHistory = [...existingHistory, newEntry];
+
+    setIsToppingUpPcBudget(true);
+    try {
+      let { error } = await supabase
+        .from('pc_events')
+        .update({
+          approved_budget: newApprovedBudget,
+          top_up_history: updatedHistory,
+        })
+        .eq('id', dbEventId);
+
+      // Fallback if `top_up_history` column has not yet been added to `pc_events`
+      if (error) {
+        const fallbackUpdate = await supabase
+          .from('pc_events')
+          .update({ approved_budget: newApprovedBudget })
+          .eq('id', dbEventId);
+        error = fallbackUpdate.error;
+      }
+
+      if (error) {
+        throw new Error(error.message);
+      }
+
+      try {
+        const rawCached = window.localStorage.getItem('futari_pc_topup_history_v1');
+        const map = rawCached ? JSON.parse(rawCached) || {} : {};
+        map[String(activeEventBudget.eventId)] = updatedHistory;
+        window.localStorage.setItem('futari_pc_topup_history_v1', JSON.stringify(map));
+      } catch {
+        // Ignore storage quota errors
+      }
+
+      setEventsList((prev) =>
+        prev.map((ev) =>
+          String(ev.eventId) === String(targetEventId) ||
+          String(ev.id) === String(targetEventId)
+            ? {
+                ...ev,
+                approved_budget: newApprovedBudget,
+                approvedBudget: newApprovedBudget,
+                topUpHistory: updatedHistory,
+              }
+            : ev
+        )
+      );
+
+      showToast({
+        type: 'success',
+        title: `Budget Ditambahkan (+${formatIDR(cleanAdd)})`,
+        message: `Plafon event "${
+          activeEventBudget.event_name || activeEventBudget.eventName
+        }" kini menjadi ${formatIDR(newApprovedBudget)}.`,
+      });
+    } finally {
+      setIsToppingUpPcBudget(false);
+    }
+  };
+
   // 3. DETAIL TRANSACTION SUBMISSION FROM OCR RECEIPT SCANNER (`petty_cash_receipts` + `pc_transactions`)
   const handleSubmitPettyCashFromScanner = async (
     input: SubmitPettyCashExpenseInput
@@ -5693,7 +5852,7 @@ export default function App() {
         <header
           className={`sticky top-0 z-40 flex items-center justify-between gap-4 px-4 sm:px-6 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-3 border-b ${
             isDark
-              ? 'border-slate-800 bg-[#0f172a]'
+              ? 'border-slate-800 bg-[#08101e]'
               : 'border-slate-200 bg-white'
           }`}
         >
@@ -6130,7 +6289,7 @@ export default function App() {
           data-testid="top-glass-navbar"
           className={`no-print sticky top-0 z-40 flex items-center justify-between gap-2 sm:gap-4 px-4 md:px-8 pt-[calc(env(safe-area-inset-top)+0.5rem)] pb-3 min-h-[calc(3.5rem+env(safe-area-inset-top))] border-b ${
             isDark
-              ? 'bg-[#0f172a] border-slate-800'
+              ? 'bg-[#08101e] border-slate-800'
               : 'bg-white border-slate-200'
           }`}
         >
@@ -6185,7 +6344,7 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 3: PWA Notification Bell (Mobile/Desktop) + Theme Toggle */}
+          {/* Zone 3: PWA Notification Bell (Mobile/PWA Only) + Theme Toggle */}
           <div className="flex items-center gap-2 shrink-0">
             {isPushNotificationSupported() && (
               <button
@@ -6198,7 +6357,7 @@ export default function App() {
                     ? 'Notifikasi HP Aktif'
                     : 'Aktifkan Notifikasi HP'
                 }
-                className={`px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                className={`md:hidden px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   pwaNotifPerm === 'granted'
                     ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400'
                     : isDark
@@ -6211,7 +6370,7 @@ export default function App() {
                 ) : (
                   <Bell className="w-3.5 h-3.5" />
                 )}
-                <span className="hidden lg:inline">
+                <span className="hidden sm:inline">
                   {pwaNotifPerm === 'granted'
                     ? 'Notif HP Aktif'
                     : 'Aktifkan Notifikasi HP'}
@@ -8163,6 +8322,7 @@ export default function App() {
               currentUser={currentUser}
               hasFullAccess={hasFullPettyCashAccess}
               canInputPettyCash={canInputPettyCash}
+              canTopUpBudget={canTopUpBudget}
               visibleEvents={visibleEventsList}
               activeEvent={activeEventBudget}
               activeExpenses={activeEventExpenses}
@@ -8170,10 +8330,12 @@ export default function App() {
               isDark={isDark}
               isExporting={isExporting}
               isCompletingEvent={isCompletingPcEvent}
+              isToppingUpBudget={isToppingUpPcBudget}
               isSubmittingTransaction={isSubmittingPcTransaction}
               onSelectEvent={(evId) => setSelectedEventId(evId)}
               onOpenCreateEventModal={handleOpenCreatePcEventModal}
               onMarkEventCompleted={handleMarkEventCompleted}
+              onTopUpEventBudget={handleTopUpPettyCashEvent}
               onDownloadExcel={handleDownloadPettyCashExcel}
               onDownloadPdf={handleDownloadPettyCashPDF}
               onSubmitExpense={handleSubmitPettyCashFromScanner}
