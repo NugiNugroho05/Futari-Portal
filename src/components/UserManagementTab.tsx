@@ -698,8 +698,13 @@ export const UserManagementTab: React.FC<UserManagementTabProps> = ({
                         data-testid={`row-supervisor-label-${person.staffId}`}
                         className="text-xs font-medium break-words"
                       >
-                        {person.supervisor}
+                        {person.supervisor || '-'}
                       </p>
+                      {person.supervisor_email && (
+                        <p className="text-[10px] font-mono text-sky-400/90 break-all mt-0.5">
+                          {person.supervisor_email}
+                        </p>
+                      )}
                       <p className="text-[11px] font-mono text-slate-400 mt-0.5">
                         {directReportCount > 0 ? (
                           <span className="text-emerald-400 font-semibold">

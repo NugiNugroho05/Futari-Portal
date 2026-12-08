@@ -1993,6 +1993,252 @@ export async function exportPettyCashExcelWithImages(
     };
   });
 
+  // =========================================================================
+  // SHEET 2: BUKU KAS (DEBIT & KREDIT) — REALISASI PERMINTAAN DANA
+  // =========================================================================
+  const bukuKasSheet = workbook.addWorksheet('Buku Kas (Debit & Kredit)', {
+    views: [{ showGridLines: true }],
+  });
+
+  bukuKasSheet.columns = [
+    { key: 'tanggal', width: 18 },
+    { key: 'rincian', width: 46 },
+    { key: 'uang_masuk', width: 20 },
+    { key: 'uang_keluar', width: 20 },
+    { key: 'saldo', width: 22 },
+  ];
+
+  const sortedByDate = [...transactionsToExport].sort((a, b) =>
+    (a.receipt_date || a.date || '').localeCompare(b.receipt_date || b.date || '')
+  );
+  const firstTxDate =
+    sortedByDate[0]?.receipt_date || sortedByDate[0]?.date || '';
+  const lastTxDate =
+    sortedByDate[sortedByDate.length - 1]?.receipt_date ||
+    sortedByDate[sortedByDate.length - 1]?.date ||
+    '';
+  const periodLabel =
+    firstTxDate && lastTxDate
+      ? firstTxDate === lastTxDate
+        ? firstTxDate
+        : `${firstTxDate} s/d ${lastTxDate}`
+      : eventBudget.dateRange || '-';
+
+  bukuKasSheet.mergeCells('A1:E1');
+  bukuKasSheet.getCell('A1').value = 'REALISASI PERMINTAAN DANA';
+  bukuKasSheet.getCell('A1').font = {
+    name: 'Calibri',
+    size: 14,
+    bold: true,
+    color: { argb: 'FF0F172A' },
+  };
+  bukuKasSheet.getRow(1).height = 24;
+
+  bukuKasSheet.mergeCells('A2:E2');
+  bukuKasSheet.getCell('A2').value = `EVENT : ${eventDisplayName}`;
+  bukuKasSheet.getCell('A2').font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    color: { argb: 'FF0277BD' },
+  };
+
+  bukuKasSheet.mergeCells('A3:E3');
+  bukuKasSheet.getCell('A3').value = `PERIODE : ${periodLabel}`;
+  bukuKasSheet.getCell('A3').font = {
+    name: 'Calibri',
+    size: 11,
+    bold: true,
+    color: { argb: 'FF334155' },
+  };
+
+  bukuKasSheet.getRow(4).values = [];
+
+  const bkHeaderRow = bukuKasSheet.getRow(5);
+  bkHeaderRow.values = [
+    'Tanggal',
+    'Rincian Pemakaian',
+    'Uang Masuk',
+    'Uang Keluar',
+    'Saldo',
+  ];
+  bkHeaderRow.height = 24;
+  bkHeaderRow.eachCell((cell) => {
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.fill = {
+      type: 'pattern',
+      pattern: 'solid',
+      fgColor: { argb: 'FF0277BD' },
+    };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF0F172A' } },
+      left: { style: 'thin', color: { argb: 'FF0F172A' } },
+      bottom: { style: 'thin', color: { argb: 'FF0F172A' } },
+      right: { style: 'thin', color: { argb: 'FF0F172A' } },
+    };
+  });
+
+  const styleBkDataRow = (
+    row: ExcelJS.Row,
+    opts?: {
+      bold?: boolean;
+      fillArgb?: string;
+      topBorder?: boolean;
+      rincianText?: string;
+    }
+  ) => {
+    const descLen = (opts?.rincianText || '').length;
+    const estLines = Math.max(1, Math.ceil(descLen / 40));
+    row.height = Math.max(22, estLines * 16 + 6);
+    row.eachCell({ includeEmpty: true }, (cell, colNum) => {
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: Boolean(opts?.bold),
+        color: { argb: 'FF0F172A' },
+      };
+      if (colNum >= 3) {
+        cell.numFmt = '"Rp "#,##0';
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      } else {
+        cell.alignment = {
+          vertical: 'middle',
+          horizontal: colNum === 1 ? 'center' : 'left',
+          wrapText: true,
+        };
+      }
+      if (opts?.fillArgb) {
+        cell.fill = {
+          type: 'pattern',
+          pattern: 'solid',
+          fgColor: { argb: opts.fillArgb },
+        };
+      }
+      cell.border = {
+        top: { style: opts?.topBorder ? 'medium' : 'thin', color: { argb: 'FFCBD5E1' } },
+        left: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        bottom: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+        right: { style: 'thin', color: { argb: 'FFCBD5E1' } },
+      };
+    });
+  };
+
+  let bkRowIdx = 6;
+  const totalTopUpAmount = topUpEntries.reduce(
+    (sum, item) => sum + (Number(item.amount) || 0),
+    0
+  );
+  const initialPlafonAmount = Math.max(0, approvedBudget - totalTopUpAmount);
+  let runningSaldo = 0;
+
+  // Bagian Uang Masuk (Debit): Plafon Awal
+  runningSaldo += initialPlafonAmount;
+  const initDesc = 'Plafon Dana Awal Event (Approved Budget)';
+  const initInRow = bukuKasSheet.getRow(bkRowIdx++);
+  initInRow.values = [
+    eventBudget.dateRange || firstTxDate || '-',
+    initDesc,
+    initialPlafonAmount,
+    null,
+    runningSaldo,
+  ];
+  styleBkDataRow(initInRow, { rincianText: initDesc });
+
+  // Bagian Uang Masuk (Debit): Riwayat Top-Up / budget_history
+  for (const entry of topUpEntries) {
+    const amt = Number(entry.amount) || 0;
+    runningSaldo += amt;
+    const dateStr = (entry.created_at || entry.addedAt || '').slice(0, 10) || '-';
+    const actor = entry.addedByName || entry.added_by || entry.addedByEmail || '-';
+    const noteText = entry.note ? ` — ${entry.note}` : '';
+    const topUpDesc = `Penambahan Budget (${actor})${noteText}`;
+    const topUpRow = bukuKasSheet.getRow(bkRowIdx++);
+    topUpRow.values = [
+      dateStr,
+      topUpDesc,
+      amt,
+      null,
+      runningSaldo,
+    ];
+    styleBkDataRow(topUpRow, { rincianText: topUpDesc });
+  }
+
+  // Baris Sub-Total Saldo Dana Masuk
+  const subTotalInRow = bukuKasSheet.getRow(bkRowIdx++);
+  subTotalInRow.values = [
+    '',
+    'Sub-Total Dana Masuk (Debit)',
+    approvedBudget,
+    null,
+    runningSaldo,
+  ];
+  styleBkDataRow(subTotalInRow, {
+    bold: true,
+    fillArgb: 'FFE0F2FE',
+    rincianText: 'Sub-Total Dana Masuk (Debit)',
+  });
+
+  // Bagian Uang Keluar (Kredit): Transaksi pc_transactions
+  for (const tx of sortedByDate) {
+    const txAmount = Number(tx.amount) || 0;
+    runningSaldo -= txAmount;
+    const txDate = tx.receipt_date || tx.date || '-';
+    const txDesc = tx.category ? `${tx.merchant} (${tx.category})` : tx.merchant;
+    const outRow = bukuKasSheet.getRow(bkRowIdx++);
+    outRow.values = [txDate, txDesc, null, txAmount, runningSaldo];
+    styleBkDataRow(outRow, { rincianText: txDesc });
+  }
+
+  // Baris Penutup (TOTAL)
+  const finalSaldo = approvedBudget - totalSpent;
+  const bkTotalRow = bukuKasSheet.getRow(bkRowIdx++);
+  bkTotalRow.values = ['TOTAL', '', approvedBudget, totalSpent, finalSaldo];
+  styleBkDataRow(bkTotalRow, {
+    bold: true,
+    fillArgb: finalSaldo < 0 ? 'FFFEE2E2' : 'FFECFDF5',
+    topBorder: true,
+  });
+
+  // 1 Baris Kosong Pemisah sebelum Blok Tanda Tangan
+  bkRowIdx += 1;
+
+  // Baris Header Tanda Tangan
+  const sigHeaderRowIdx = bkRowIdx++;
+  const sigHeaderRow = bukuKasSheet.getRow(sigHeaderRowIdx);
+  sigHeaderRow.getCell(1).value = 'Dibuat Oleh';
+  sigHeaderRow.getCell(2).value = 'Mengetahui';
+  sigHeaderRow.getCell(3).value = 'Disetujui';
+  bukuKasSheet.mergeCells(`C${sigHeaderRowIdx}:D${sigHeaderRowIdx}`);
+  sigHeaderRow.height = 22;
+  [1, 2, 3, 4].forEach((colIdx) => {
+    const cell = sigHeaderRow.getCell(colIdx);
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+  });
+
+  // Ruang Kosong Tanda Tangan (4 baris)
+  for (let s = 0; s < 4; s++) {
+    const spaceRow = bukuKasSheet.getRow(bkRowIdx++);
+    spaceRow.height = 20;
+  }
+
+  // Baris Penandatangan
+  const sigSignerRow = bukuKasSheet.getRow(bkRowIdx++);
+  sigSignerRow.getCell(1).value = 'ADM/PIC';
+  sigSignerRow.getCell(2).value = 'PM';
+  sigSignerRow.getCell(3).value = 'Bpk Rio';
+  sigSignerRow.getCell(4).value = 'Ibu Hilda';
+  sigSignerRow.height = 22;
+  [1, 2, 3, 4].forEach((colIdx) => {
+    const cell = sigSignerRow.getCell(colIdx);
+    cell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF334155' } },
+    };
+  });
+
   const localFileName = `Laporan_Petty_Cash_${eventDisplayName.replace(
     /[^a-zA-Z0-9]/g,
     '_'

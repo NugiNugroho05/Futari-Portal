@@ -114,18 +114,32 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const notificationOptions = {
+    body: payload.body,
+    icon: payload.icon || '/pwa-192x192.png',
+    badge: payload.badge || '/favicon.png',
+    tag: payload.tag || 'pitifutari-general',
+    vibrate: [200, 100, 200],
+    data: {
+      url: payload.url || '/',
+      tab: payload.tab || 'home',
+      action: payload.action || '',
+    },
+  };
+
+  if (Array.isArray(payload.actions) && payload.actions.length > 0) {
+    notificationOptions.actions = payload.actions;
+  } else if (
+    typeof payload.tag === 'string' &&
+    (payload.tag.includes('overtime') || payload.tag.includes('checkout'))
+  ) {
+    notificationOptions.actions = [
+      { action: 'clock_out', title: 'Clock Out Sekarang' },
+    ];
+  }
+
   event.waitUntil(
-    self.registration.showNotification(payload.title, {
-      body: payload.body,
-      icon: payload.icon || '/pwa-192x192.png',
-      badge: payload.badge || '/favicon.png',
-      tag: payload.tag || 'pitifutari-general',
-      vibrate: [200, 100, 200],
-      data: {
-        url: payload.url || '/',
-        tab: payload.tab || 'home',
-      },
-    })
+    self.registration.showNotification(payload.title, notificationOptions)
   );
 });
 
@@ -133,8 +147,16 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close();
   const data = event.notification.data || {};
-  const targetTab = data.tab || 'home';
-  const targetUrl = data.url || (targetTab && targetTab !== 'home' ? `/?tab=${encodeURIComponent(targetTab)}` : '/');
+  const clickedAction = event.action || data.action || '';
+  const targetTab =
+    clickedAction === 'clock_out' ? 'attendance' : data.tab || 'home';
+  const targetUrl =
+    clickedAction === 'clock_out'
+      ? '/?tab=attendance&action=clock_out'
+      : data.url ||
+        (targetTab && targetTab !== 'home'
+          ? `/?tab=${encodeURIComponent(targetTab)}`
+          : '/');
 
   event.waitUntil(
     self.clients
@@ -145,6 +167,7 @@ self.addEventListener('notificationclick', (event) => {
             client.postMessage({
               type: 'OPEN_PORTAL_TAB',
               tab: targetTab,
+              action: clickedAction,
               url: targetUrl,
             });
             return client.focus();

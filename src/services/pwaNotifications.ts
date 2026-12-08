@@ -140,7 +140,7 @@ export async function requestAndSubscribePushNotification(
 
   await showLocalPwaNotification({
     title: 'Notifikasi HP PitiFutari Aktif',
-    body: 'Anda akan menerima pengingat Clock-Out 17:15 WIB serta status Izin & Booking Kendaraan langsung di HP.',
+    body: 'Anda akan menerima pengingat lembur weekday 19:45 WIB serta status Izin & Booking Kendaraan langsung di HP.',
     tag: 'pitifutari-push-enabled',
     tab: 'home',
   });
@@ -161,6 +161,8 @@ export async function showLocalPwaNotification(params: {
   tag?: string;
   tab?: string;
   url?: string;
+  action?: string;
+  actions?: Array<{ action: string; title: string }>;
 }): Promise<void> {
   if (!isPushNotificationSupported()) return;
   if (Notification.permission !== 'granted') return;
@@ -175,7 +177,9 @@ export async function showLocalPwaNotification(params: {
   try {
     const registration = await navigator.serviceWorker.ready;
     if (registration && typeof registration.showNotification === 'function') {
-      await registration.showNotification(params.title, {
+      const notifOptions: NotificationOptions & {
+        actions?: Array<{ action: string; title: string }>;
+      } = {
         body: params.body,
         icon: '/pwa-192x192.png',
         badge: '/favicon.png',
@@ -183,8 +187,13 @@ export async function showLocalPwaNotification(params: {
         data: {
           tab: targetTab,
           url: targetUrl,
+          action: params.action || '',
         },
-      });
+      };
+      if (params.actions && params.actions.length > 0) {
+        notifOptions.actions = params.actions;
+      }
+      await registration.showNotification(params.title, notifOptions);
       return;
     }
   } catch {
@@ -199,5 +208,76 @@ export async function showLocalPwaNotification(params: {
     });
   } catch {
     // Ignore if browser blocks direct Notification constructor
+  }
+}
+
+export interface FinancePettyCashNotificationPayload {
+  mutationType: 'IN' | 'OUT';
+  eventName: string;
+  detail: string;
+  amountFormatted: string;
+  actorName: string;
+  financeEmails: string[];
+  currentUserIsFinance?: boolean;
+}
+
+/**
+ * Dispatches targeted Petty Cash notifications (In-App + Push via `push_subscriptions`)
+ * exclusively to users with the `finance` role.
+ */
+export async function dispatchFinancePettyCashNotification(
+  payload: FinancePettyCashNotificationPayload
+): Promise<void> {
+  const prefix =
+    payload.mutationType === 'IN'
+      ? '[Uang Masuk Petty Cash]'
+      : '[Pengeluaran Petty Cash]';
+  const title = `${prefix} ${payload.eventName}`;
+  const body = `${payload.detail} · ${payload.amountFormatted} (oleh ${payload.actorName})`;
+
+  // 1. Lookup stored `push_subscriptions` for Finance emails
+  const cleanEmails = Array.from(
+    new Set(
+      (payload.financeEmails || [])
+        .map((e) => (e || '').trim().toLowerCase())
+        .filter(Boolean)
+    )
+  );
+
+  if (cleanEmails.length > 0) {
+    try {
+      const { data: subs } = await supabase
+        .from('push_subscriptions')
+        .select('email, endpoint, p256dh, auth, subscription')
+        .in('email', cleanEmails);
+
+      if (Array.isArray(subs) && subs.length > 0) {
+        // Trigger optional Supabase Edge Function if deployed; safe no-op if absent
+        await supabase.functions
+          .invoke('send-push-notification', {
+            body: {
+              title,
+              body,
+              tab: 'pettycash',
+              tag: `pc-finance-${payload.mutationType.toLowerCase()}-${Date.now()}`,
+              subscriptions: subs,
+            },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // Safe fallback when push_subscriptions or Edge Function is unreachable
+    }
+  }
+
+  // 2. If active session user is Finance, show local PWA notification immediately
+  if (payload.currentUserIsFinance) {
+    await showLocalPwaNotification({
+      title,
+      body,
+      tag: `pc-finance-${payload.mutationType.toLowerCase()}-${Date.now()}`,
+      tab: 'pettycash',
+      url: '/?tab=pettycash',
+    });
   }
 }

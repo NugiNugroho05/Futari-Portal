@@ -216,6 +216,8 @@ export interface PettyCashTopUpEntry {
   addedByName: string;
   addedByEmail: string;
   addedAt: string;
+  added_by?: string;
+  created_at?: string;
 }
 
 export interface PcEventRow {
@@ -225,6 +227,7 @@ export interface PcEventRow {
   authorized_personnel: string[]; // JSONB array of emails / names
   is_completed: boolean;
   approved_budget?: number; // int8 column in pc_events
+  budget_history?: PettyCashTopUpEntry[] | string | null;
   top_up_history?: PettyCashTopUpEntry[] | string | null;
   created_at?: string;
 }
@@ -356,6 +359,8 @@ export type LeaveRequestTypeCode =
 
 export type LeaveRequestApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
 
+export type LeaveSupervisorStatus = 'pending' | 'approved' | 'rejected' | 'skipped';
+
 export interface SupabaseLeaveRequestRow {
   id: string | number;
   created_at?: string | null;
@@ -370,6 +375,9 @@ export interface SupabaseLeaveRequestRow {
   reason: string;
   attachment_url?: string | null;
   status: LeaveRequestApprovalStatus | string;
+  supervisor_status?: LeaveSupervisorStatus | string | null;
+  supervisor_approved_by?: string | null;
+  supervisor_approved_at?: string | null;
   approved_by_finance?: string | null;
   approved_by_exec?: string | null;
   reviewed_by?: string | null;
@@ -402,6 +410,9 @@ export interface LeaveRecordItem {
   reason: string;
   status: 'Approved' | 'Pending' | 'Rejected';
   approvalStatus?: LeaveRequestApprovalStatus;
+  supervisorStatus?: LeaveSupervisorStatus;
+  supervisorApprovedBy?: string | null;
+  supervisorApprovedAt?: string | null;
   approvedByFinance?: string | null;
   approvedByExec?: string | null;
   reviewedBy?: string | null;
@@ -6338,6 +6349,104 @@ export function canTopUpPettyCashBudget(
   return isPm || isAdmin || isDigital || isPic;
 }
 
+/**
+ * Checks whether the user is allowed to view the In-App `Buku Kas (Debit & Kredit)` ledger.
+ * Restricted strictly to `finance`, `exec`, and `digital` roles/divisions.
+ * Excluded: `tl`, `pic`, `pm`, `admin`, and regular staff.
+ */
+export function canViewPettyCashLedger(
+  user:
+    | {
+        id?: string | number | null;
+        staffId?: string | null;
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        accessLevel?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false;
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+  const accessNorm = (user.accessLevel || '').trim().toLowerCase();
+  const emailNorm = (user.email || '').trim().toLowerCase();
+  const nameNorm = stripHonorificName(user.name || '');
+
+  const isFinance =
+    roleNorm.includes('finance') ||
+    divNorm === 'finance' ||
+    divLabelNorm.includes('finance') ||
+    emailNorm.includes('erlita') ||
+    emailNorm.startsWith('ita@') ||
+    nameNorm === 'erlita' ||
+    nameNorm === 'ita';
+
+  const isExec =
+    accessNorm === 'exec' ||
+    roleNorm.includes('exec') ||
+    roleNorm.includes('founder') ||
+    roleNorm.includes('ceo') ||
+    roleNorm === 'operational' ||
+    roleNorm === 'operasional' ||
+    divNorm === 'executive' ||
+    divNorm === 'operational' ||
+    divNorm === 'operasional' ||
+    emailNorm.includes('hilda') ||
+    emailNorm.startsWith('rio@') ||
+    emailNorm.includes('rio.antoni') ||
+    nameNorm === 'hildasari umami' ||
+    nameNorm === 'm rio antoni' ||
+    nameNorm === 'rio antoni';
+
+  const isDigital =
+    roleNorm === 'digital' ||
+    roleNorm.includes('digital') ||
+    roleNorm.includes('dev') ||
+    divNorm === 'digital' ||
+    divLabelNorm.includes('digital') ||
+    emailNorm.includes('nugi');
+
+  return isFinance || isExec || isDigital;
+}
+
+/**
+ * Checks whether a user belongs to the `finance` role/division for targeted Petty Cash alerts.
+ */
+export function isFinanceNotificationRecipient(
+  user:
+    | {
+        name?: string | null;
+        role?: string | null;
+        email?: string | null;
+        division?: string | null;
+        divisionLabel?: string | null;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!user) return false;
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+  const emailNorm = (user.email || '').trim().toLowerCase();
+  const nameNorm = stripHonorificName(user.name || '');
+
+  return (
+    roleNorm.includes('finance') ||
+    divNorm === 'finance' ||
+    divLabelNorm.includes('finance') ||
+    emailNorm.includes('erlita') ||
+    emailNorm.startsWith('ita@') ||
+    nameNorm === 'erlita' ||
+    nameNorm === 'ita'
+  );
+}
+
 export function canCreatePettyCashEvent(
   user:
     | {
@@ -6518,16 +6627,32 @@ export function mapPcEventRowToEventBudgetRecord(
       : Number(row.approved_budget ?? existingBudget) || 0;
 
   let parsedTopUpHistory: PettyCashTopUpEntry[] = [];
-  if (Array.isArray(row.top_up_history)) {
-    parsedTopUpHistory = row.top_up_history;
-  } else if (typeof row.top_up_history === 'string' && row.top_up_history.trim()) {
+  const rawHistorySource = row.budget_history ?? row.top_up_history;
+  let rawHistoryArray: any[] = [];
+  if (Array.isArray(rawHistorySource)) {
+    rawHistoryArray = rawHistorySource;
+  } else if (typeof rawHistorySource === 'string' && rawHistorySource.trim()) {
     try {
-      const parsed = JSON.parse(row.top_up_history);
-      if (Array.isArray(parsed)) parsedTopUpHistory = parsed;
+      const parsed = JSON.parse(rawHistorySource);
+      if (Array.isArray(parsed)) rawHistoryArray = parsed;
     } catch {
-      parsedTopUpHistory = [];
+      rawHistoryArray = [];
     }
   }
+  parsedTopUpHistory = rawHistoryArray
+    .filter((item) => item && Number(item.amount) > 0)
+    .map((item, idx) => ({
+      id: String(item.id || `topup_${idx}_${item.created_at || item.addedAt || ''}`),
+      amount: Number(item.amount) || 0,
+      note: String(item.note || ''),
+      addedByName: String(
+        item.addedByName || item.added_by_name || item.added_by || ''
+      ),
+      addedByEmail: String(item.addedByEmail || item.added_by || ''),
+      addedAt: String(item.addedAt || item.created_at || ''),
+      added_by: item.added_by ? String(item.added_by) : undefined,
+      created_at: item.created_at ? String(item.created_at) : undefined,
+    }));
 
   return {
     id: eventIdStr,
@@ -7575,6 +7700,16 @@ export function mapSupabaseLeaveRequestToRecord(
       ? `[Tukar Off] ${staffDisplayName}${statusSuffix}`
       : `${firstName} - ${shortTypeTitle}${statusSuffix}`;
 
+  const rawSupStatus = String(row.supervisor_status || '').trim().toLowerCase();
+  const normalizedSupervisorStatus: LeaveSupervisorStatus =
+    rawSupStatus === 'approved'
+      ? 'approved'
+      : rawSupStatus === 'rejected'
+      ? 'rejected'
+      : rawSupStatus === 'pending'
+      ? 'pending'
+      : 'skipped';
+
   return {
     id: String(row.id),
     staffId: matchedStaff?.staffId || String(row.user_id || empNameClean),
@@ -7602,6 +7737,9 @@ export function mapSupabaseLeaveRequestToRecord(
         ? 'Rejected'
         : 'Pending',
     approvalStatus,
+    supervisorStatus: normalizedSupervisorStatus,
+    supervisorApprovedBy: row.supervisor_approved_by || null,
+    supervisorApprovedAt: row.supervisor_approved_at || null,
     approvedByFinance: row.approved_by_finance || null,
     approvedByExec: row.approved_by_exec || null,
     reviewedBy: row.reviewed_by || null,
@@ -7729,6 +7867,9 @@ export function calculateEmployeeLeaveQuota(
       }
     } else if (reqType === 'URGENT_LEAVE') {
       urgentLeaveDays += days;
+      // Izin Urgent / Khusus now deducts from Annual Leave quota upon approval (or pending hold)
+      if (approval === 'APPROVED') annualApprovedDays += days;
+      else annualPendingDays += days;
     } else if (reqType === 'LATE') {
       lateExcuseCount += 1;
     } else if (reqType === 'SWAP_OFF') {
@@ -7938,6 +8079,13 @@ export function validateLeaveRequestSubmission(params: {
         requestedDays,
       };
     }
+    if (requestedDays > quota.annualRemainingDays) {
+      return {
+        valid: false,
+        error: `Pengajuan Izin Urgent / Khusus (${requestedDays} hari) memotong kuota Cuti Tahunan dan melebihi sisa cuti tahun ${reqYear} Anda (${quota.annualRemainingDays} / ${quota.annualQuotaTotal} hari tersisa).`,
+        requestedDays,
+      };
+    }
     return { valid: true, requestedDays };
   }
 
@@ -8046,6 +8194,172 @@ export function canApproveLeaveRequests(
   user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
 ): boolean {
   return canApproveLeave(user);
+}
+
+/**
+ * Checks whether a user is a Supervisor / Division Head (PM, Head of Design / Om Ulian, HRD, Finance, Executive, Dev)
+ * whose leave requests bypass Step-1 supervisor approval (`supervisor_status = 'skipped'`).
+ */
+export function isSupervisorOrDivisionHead(
+  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
+): boolean {
+  if (!user) return false;
+  if (canApproveLeave(user)) return true;
+
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
+  const emailNorm = (user.email || '').trim().toLowerCase();
+  const nameNorm = stripHonorificName(user.name || '');
+
+  return (
+    roleNorm === 'pm' ||
+    roleNorm.includes('project manager') ||
+    roleNorm.includes('head of design') ||
+    roleNorm.includes('hrd') ||
+    roleNorm.includes('finance') ||
+    roleNorm.includes('supervisor') ||
+    roleNorm.includes('executive') ||
+    roleNorm.includes('founder') ||
+    roleNorm.includes('ceo') ||
+    divNorm === 'pm' ||
+    divNorm === 'hrd' ||
+    divNorm === 'finance' ||
+    divNorm === 'admin_finance' ||
+    divNorm === 'executive' ||
+    divLabelNorm.includes('finance') ||
+    divLabelNorm.includes('hrd') ||
+    nameNorm.includes('ulian') ||
+    emailNorm.includes('ulian') ||
+    emailNorm.includes('izah') ||
+    emailNorm.includes('erlita') ||
+    emailNorm.includes('novita')
+  );
+}
+
+/**
+ * Determines initial `supervisor_status` on leave submission:
+ * - `LATE` (and `SICK`) -> `'skipped'` (straight to Pak Rio / Ibu Hilda)
+ * - `ANNUAL_LEAVE`, `URGENT_LEAVE`, `SWAP_OFF`:
+ *   - Supervisor / Division Head (PM, Head of Design / Om Ulian, HRD, Finance, Exec) -> `'skipped'`
+ *   - Regular Staff -> `'pending'` (requires Step-1 Supervisor approval first)
+ */
+export function resolveInitialLeaveSupervisorStatus(
+  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined,
+  requestType: LeaveRequestTypeCode
+): LeaveSupervisorStatus {
+  if (requestType === 'LATE' || requestType === 'SICK') {
+    return 'skipped';
+  }
+  if (isSupervisorOrDivisionHead(user)) {
+    return 'skipped';
+  }
+  return 'pending';
+}
+
+export function resolveTargetSupervisorForApplicant(
+  applicant: StaffMemberRecord | undefined,
+  staffList: StaffMemberRecord[]
+): StaffMemberRecord | undefined {
+  if (!applicant) return undefined;
+
+  const supEmail = (applicant.supervisor_email || '').trim().toLowerCase();
+  if (supEmail) {
+    const byEmail = staffList.find(
+      (s) => (s.email || '').trim().toLowerCase() === supEmail
+    );
+    if (byEmail) return byEmail;
+  }
+
+  const divLower = `${applicant.division || ''} ${applicant.divisionLabel || ''}`.toLowerCase();
+  if (
+    divLower.includes('digital') ||
+    divLower.includes('design') ||
+    divLower.includes('multimedia')
+  ) {
+    const ulian = staffList.find(
+      (s) =>
+        (s.name || '').toLowerCase().includes('ulian') ||
+        (s.role || '').toLowerCase().includes('head of design')
+    );
+    if (ulian && ulian.staffId !== applicant.staffId) return ulian;
+  }
+
+  if (applicant.supervisor) {
+    const bySupervisorLabel = staffList.find((s) =>
+      isDirectReportOf(applicant, s)
+    );
+    if (bySupervisorLabel) return bySupervisorLabel;
+  }
+
+  return undefined;
+}
+
+export function canUserApproveLeaveAsSupervisor(
+  viewer: StaffMemberRecord | null | undefined,
+  leave: LeaveRecordItem,
+  staffList: StaffMemberRecord[]
+): boolean {
+  if (!viewer || !leave) return false;
+  if (leave.approvalStatus !== 'PENDING') return false;
+  if (leave.supervisorStatus !== 'pending') return false;
+
+  const applicant = staffList.find(
+    (s) =>
+      s.staffId === leave.staffId ||
+      (leave.staffEmail && s.email.toLowerCase() === leave.staffEmail.toLowerCase()) ||
+      s.name.toLowerCase() === leave.staffName.toLowerCase()
+  );
+  if (!applicant) return false;
+  if (applicant.staffId === viewer.staffId) return false;
+
+  if (isDirectReportOf(applicant, viewer)) return true;
+
+  const targetSup = resolveTargetSupervisorForApplicant(applicant, staffList);
+  if (
+    targetSup &&
+    (targetSup.staffId === viewer.staffId ||
+      (targetSup.email &&
+        viewer.email &&
+        targetSup.email.trim().toLowerCase() === viewer.email.trim().toLowerCase()))
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isLeaveReadyForFinalExecApproval(leave: LeaveRecordItem): boolean {
+  if (leave.approvalStatus !== 'PENDING') return false;
+  return (
+    leave.supervisorStatus === 'approved' ||
+    leave.supervisorStatus === 'skipped' ||
+    !leave.supervisorStatus
+  );
+}
+
+export function getLeaveStageBadgeInfo(leave: LeaveRecordItem): {
+  label: string;
+  tone: 'pending_sup' | 'pending_exec' | 'approved' | 'rejected';
+} {
+  const st: LeaveRequestApprovalStatus =
+    leave.approvalStatus ||
+    (leave.status === 'Rejected'
+      ? 'REJECTED'
+      : leave.status === 'Pending'
+      ? 'PENDING'
+      : 'APPROVED');
+
+  if (st === 'APPROVED') {
+    return { label: 'Disetujui', tone: 'approved' };
+  }
+  if (st === 'REJECTED') {
+    return { label: 'Ditolak', tone: 'rejected' };
+  }
+  if (leave.supervisorStatus === 'pending') {
+    return { label: 'Menunggu Supervisor', tone: 'pending_sup' };
+  }
+  return { label: 'Menunggu Pak Rio / Ibu Hilda', tone: 'pending_exec' };
 }
 
 /**

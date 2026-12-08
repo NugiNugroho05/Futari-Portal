@@ -29,9 +29,15 @@ import {
   formatLeaveBadgeTitle,
   canApproveLeave,
   getLeaveApproverRole,
+  canUserApproveLeaveAsSupervisor,
+  isLeaveReadyForFinalExecApproval,
+  getLeaveStageBadgeInfo,
   toJakartaDateKey,
 } from '../utils/futariLogic';
 import { uploadPortalAttachment } from '../utils/portalStorage';
+import { compressReceiptImageFile } from '../utils/receiptOcrScanner';
+
+const LEAVE_DRAFT_STORAGE_KEY = 'futari_leave_draft_v1';
 
 export interface LeaveSubmissionPayload {
   requestType: LeaveRequestTypeCode;
@@ -282,18 +288,80 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
   const [reason, setReason] = useState<string>('');
   const [attachmentFile, setAttachmentFile] = useState<File | null>(null);
   const [attachmentPreviewUrl, setAttachmentPreviewUrl] = useState<string>('');
+  const [isCompressingAttachment, setIsCompressingAttachment] =
+    useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string>('');
   const [successMsg, setSuccessMsg] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const hasRestoredDraftRef = useRef<boolean>(false);
 
   React.useEffect(() => {
-    if (isOpen && initialType) {
+    if (!isOpen) {
+      hasRestoredDraftRef.current = false;
+      return;
+    }
+    if (!hasRestoredDraftRef.current) {
+      hasRestoredDraftRef.current = true;
+      try {
+        const rawDraft = window.sessionStorage.getItem(LEAVE_DRAFT_STORAGE_KEY);
+        if (rawDraft) {
+          const draft = JSON.parse(rawDraft);
+          if (draft.requestType) setRequestType(draft.requestType);
+          else if (initialType) setRequestType(initialType);
+          if (draft.workedDate) setWorkedDate(draft.workedDate);
+          if (draft.startDate) setStartDate(draft.startDate);
+          if (draft.endDate) setEndDate(draft.endDate);
+          if (typeof draft.hasDoctorNote === 'boolean') {
+            setHasDoctorNote(draft.hasDoctorNote);
+          }
+          if (draft.estimatedArrivalTime) {
+            setEstimatedArrivalTime(draft.estimatedArrivalTime);
+          }
+          if (typeof draft.reason === 'string') setReason(draft.reason);
+          setErrorMsg('');
+          setSuccessMsg('');
+          return;
+        }
+      } catch {
+        // Ignore malformed draft
+      }
+    }
+    if (initialType) {
       setRequestType(initialType);
       setErrorMsg('');
       setSuccessMsg('');
     }
   }, [isOpen, initialType]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    try {
+      window.sessionStorage.setItem(
+        LEAVE_DRAFT_STORAGE_KEY,
+        JSON.stringify({
+          requestType,
+          workedDate,
+          startDate,
+          endDate,
+          hasDoctorNote,
+          estimatedArrivalTime,
+          reason,
+        })
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    isOpen,
+    requestType,
+    workedDate,
+    startDate,
+    endDate,
+    hasDoctorNote,
+    estimatedArrivalTime,
+    reason,
+  ]);
 
   const currentYear = Number((startDate || todayStr).slice(0, 4)) || new Date().getFullYear();
   const quota = useMemo(
@@ -320,13 +388,28 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
     requestType === 'SWAP_OFF' ||
     (requestType === 'SICK' && hasDoctorNote);
 
-  const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0] || null;
-    setAttachmentFile(f);
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const rawFile = e.target.files?.[0] || null;
+    e.target.value = '';
     setErrorMsg('');
-    if (f) {
-      setAttachmentPreviewUrl(URL.createObjectURL(f));
+    if (!rawFile) return;
+
+    if (rawFile.type.startsWith('image/')) {
+      setIsCompressingAttachment(true);
+      try {
+        const compressed = await compressReceiptImageFile(rawFile, 1600, 0.82);
+        setAttachmentFile(compressed);
+        setAttachmentPreviewUrl(URL.createObjectURL(compressed));
+      } catch {
+        setAttachmentFile(rawFile);
+        setAttachmentPreviewUrl(URL.createObjectURL(rawFile));
+      } finally {
+        setIsCompressingAttachment(false);
+      }
     } else {
+      setAttachmentFile(rawFile);
       setAttachmentPreviewUrl('');
     }
   };
@@ -383,6 +466,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
       setAttachmentFile(null);
       setAttachmentPreviewUrl('');
       if (fileInputRef.current) fileInputRef.current.value = '';
+      try {
+        window.sessionStorage.removeItem(LEAVE_DRAFT_STORAGE_KEY);
+      } catch {
+        // Ignore
+      }
       setSuccessMsg(
         requestType === 'LATE'
           ? 'Pengajuan Izin Datang Telat tersimpan (PENDING · Menunggu Approval Pak Rio / Ibu Hilda). Tetap lakukan Photo Check-In saat tiba di kantor — sistem otomatis mencatat status "Izin Telat" (bukan Telat).'
@@ -480,7 +568,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     {
                       code: 'URGENT_LEAVE',
                       title: 'Izin Urgent',
-                      sub: 'Non-Potong Cuti',
+                      sub: 'Potong Cuti Tahunan',
                     },
                     {
                       code: 'LATE',
@@ -717,7 +805,7 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
             </div>
 
             {/* 6. Attachment Upload (`portal-attachments/leave-attachments/`) */}
-            <div className="min-w-0 overflow-hidden">
+            <div className="min-w-0 overflow-hidden relative">
               <label className="block text-xs font-medium mb-1">
                 {requestType === 'LATE'
                   ? 'Bukti Izin WA (Wajib) *'
@@ -725,19 +813,29 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                   ? 'Lampiran Bukti (Wajib) *'
                   : 'Lampiran Bukti (Opsional)'}
               </label>
+              <p className={`text-[11px] mb-1.5 ${mutedText}`}>
+                {requestType === 'SICK' && hasDoctorNote
+                  ? 'Upload foto/PDF Surat Keterangan Dokter yang jelas.'
+                  : 'Upload foto/screenshot bukti persetujuan chat WhatsApp'}
+              </p>
               <input
                 ref={fileInputRef}
                 type="file"
                 accept="image/*,.pdf"
-                onChange={handleFileSelect}
-                className="hidden"
+                onChange={(ev) => void handleFileSelect(ev)}
+                className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
               />
               <div className="flex flex-wrap items-center gap-2 min-w-0">
                 <button
                   type="button"
+                  disabled={isCompressingAttachment || isSubmitting}
                   data-testid="leave-upload-attachment-btn"
-                  onClick={() => fileInputRef.current?.click()}
-                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 cursor-pointer ${
+                  onClick={(ev) => {
+                    ev.preventDefault();
+                    ev.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-semibold border inline-flex items-center gap-2 cursor-pointer disabled:opacity-50 ${
                     isDark
                       ? 'bg-slate-950 border-slate-700 text-[#00B4D8] hover:border-[#00B4D8]'
                       : 'bg-slate-50 border-slate-300 text-[#0277BD] hover:border-[#0277BD]'
@@ -745,7 +843,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                 >
                   <UploadCloud className="w-4 h-4 shrink-0" />
                   <span>
-                    {attachmentFile ? 'Ganti Lampiran' : 'Pilih Foto / Dokumen'}
+                    {isCompressingAttachment
+                      ? 'Mengompres foto...'
+                      : attachmentFile
+                      ? 'Ganti Lampiran'
+                      : 'Pilih Foto / Dokumen'}
                   </span>
                 </button>
                 {attachmentFile && (
@@ -840,13 +942,22 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                           {req.reason}
                         </p>
                         <p className="text-[10px] font-mono text-sky-400">
-                          {st === 'PENDING'
-                            ? 'Menunggu Approval Pak Rio / Ibu Hilda'
-                            : `Approval Pak Rio / Ibu Hilda${
-                                req.reviewedBy || req.approvedByExec
-                                  ? ` (${req.reviewedBy || req.approvedByExec})`
-                                  : ''
-                              }`}
+                          {(() => {
+                            const stage = getLeaveStageBadgeInfo(req);
+                            if (stage.tone === 'pending_sup') {
+                              return 'Tahap 1: Menunggu Persetujuan Supervisor';
+                            }
+                            if (stage.tone === 'pending_exec') {
+                              return req.supervisorApprovedBy
+                                ? `Disetujui Supervisor (${req.supervisorApprovedBy}) → Menunggu Approval Pak Rio / Ibu Hilda`
+                                : 'Menunggu Approval Pak Rio / Ibu Hilda';
+                            }
+                            return `Approval Pak Rio / Ibu Hilda${
+                              req.reviewedBy || req.approvedByExec
+                                ? ` (${req.reviewedBy || req.approvedByExec})`
+                                : ''
+                            }`;
+                          })()}
                         </p>
                         {req.reviewNote && (
                           <p className="text-[11px] text-amber-400 break-words">
@@ -867,17 +978,24 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                             <span>Bukti</span>
                           </a>
                         )}
-                        <span
-                          className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                            st === 'APPROVED'
+                        {(() => {
+                          const stage = getLeaveStageBadgeInfo(req);
+                          const badgeCls =
+                            stage.tone === 'approved'
                               ? 'bg-emerald-500/20 text-emerald-400'
-                              : st === 'REJECTED'
+                              : stage.tone === 'rejected'
                               ? 'bg-rose-500/20 text-rose-400'
-                              : 'bg-amber-500/20 text-amber-400'
-                          }`}
-                        >
-                          {st}
-                        </span>
+                              : stage.tone === 'pending_sup'
+                              ? 'bg-purple-500/20 text-purple-300'
+                              : 'bg-amber-500/20 text-amber-400';
+                          return (
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${badgeCls}`}
+                            >
+                              {stage.label}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </div>
                   );
@@ -936,6 +1054,11 @@ interface LeaveApprovalPanelProps {
     decision: 'APPROVED' | 'REJECTED',
     reviewNote?: string
   ) => Promise<void>;
+  onSupervisorReviewLeaveRequest?: (
+    leaveId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) => Promise<void>;
   isDark: boolean;
 }
 
@@ -944,9 +1067,10 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
   staffList,
   leaves,
   onReviewLeaveRequest,
+  onSupervisorReviewLeaveRequest,
   isDark,
 }) => {
-  const canApprove = canApproveLeave(currentUser);
+  const canApproveFinalExec = canApproveLeave(currentUser);
   const approverTier = getLeaveApproverRole(currentUser);
   const [statusFilter, setStatusFilter] = useState<
     'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'
@@ -959,8 +1083,6 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
     string | null
   >(null);
 
-  if (!canApprove) return null;
-
   const normalizedRequests = leaves.map((lv) => {
     const st: LeaveRequestApprovalStatus =
       lv.approvalStatus ||
@@ -969,16 +1091,59 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
         : lv.status === 'Pending'
         ? 'PENDING'
         : 'APPROVED');
-    return { ...lv, resolvedStatus: st };
+    const isSupPending = canUserApproveLeaveAsSupervisor(
+      currentUser,
+      { ...lv, approvalStatus: st },
+      staffList
+    );
+    const isExecReady =
+      canApproveFinalExec &&
+      isLeaveReadyForFinalExecApproval({ ...lv, approvalStatus: st });
+    return {
+      ...lv,
+      resolvedStatus: st,
+      isSupPendingForViewer: isSupPending,
+      isExecReadyForViewer: isExecReady,
+    };
   });
 
-  const pendingCount = normalizedRequests.filter(
-    (r) => r.resolvedStatus === 'PENDING'
-  ).length;
-
-  const filteredRequests = normalizedRequests.filter((r) =>
-    statusFilter === 'ALL' ? true : r.resolvedStatus === statusFilter
+  const hasSupervisorQueue = normalizedRequests.some(
+    (r) => r.isSupPendingForViewer
   );
+
+  if (!canApproveFinalExec && !hasSupervisorQueue) return null;
+
+  const pendingRequestsForViewer = normalizedRequests.filter((r) => {
+    if (r.resolvedStatus !== 'PENDING') return false;
+    if (canApproveFinalExec) {
+      return r.isExecReadyForViewer || r.isSupPendingForViewer;
+    }
+    return r.isSupPendingForViewer;
+  });
+
+  const pendingCount = pendingRequestsForViewer.length;
+
+  const filteredRequests = normalizedRequests.filter((r) => {
+    if (statusFilter === 'PENDING') {
+      return pendingRequestsForViewer.some((p) => p.id === r.id);
+    }
+    if (!canApproveFinalExec && !r.isSupPendingForViewer) {
+      // Non-exec supervisors only see requests of their direct reports
+      const applicant = staffList.find(
+        (s) =>
+          s.staffId === r.staffId ||
+          (r.staffEmail && s.email.toLowerCase() === r.staffEmail.toLowerCase()) ||
+          s.name.toLowerCase() === r.staffName.toLowerCase()
+      );
+      const isDirectTeam =
+        applicant &&
+        ((applicant.supervisor_email || '').trim().toLowerCase() ===
+          (currentUser.email || '').trim().toLowerCase() ||
+          Boolean(r.supervisorApprovedBy && r.supervisorApprovedBy === currentUser.name));
+      if (!isDirectTeam) return false;
+    }
+    return statusFilter === 'ALL' ? true : r.resolvedStatus === statusFilter;
+  });
 
   const surfaceCard = isDark
     ? 'bg-slate-900/70 backdrop-blur-md border border-amber-500/35 text-slate-100 shadow-xl'
@@ -987,15 +1152,21 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
 
   const handleDecision = async (
     reqId: string,
-    decision: 'APPROVED' | 'REJECTED'
+    decision: 'APPROVED' | 'REJECTED',
+    isSupervisorStage: boolean
   ) => {
     setProcessingId(reqId);
     try {
-      await onReviewLeaveRequest(
-        reqId,
-        decision,
-        (noteByRequestId[reqId] || '').trim() || undefined
-      );
+      const note = (noteByRequestId[reqId] || '').trim() || undefined;
+      if (isSupervisorStage && onSupervisorReviewLeaveRequest) {
+        await onSupervisorReviewLeaveRequest(
+          reqId,
+          decision === 'APPROVED' ? 'approved' : 'rejected',
+          note
+        );
+      } else {
+        await onReviewLeaveRequest(reqId, decision, note);
+      }
     } finally {
       setProcessingId(null);
     }
@@ -1012,10 +1183,13 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
             <span className="px-2.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                APPROVAL PAK RIO / IBU HILDA ·{' '}
-                {approverTier === 'RIO'
-                  ? 'PAK RIO (OPERATIONAL)'
-                  : 'IBU HILDA (EXECUTIVE)'}
+                {canApproveFinalExec
+                  ? `APPROVAL PAK RIO / IBU HILDA · ${
+                      approverTier === 'RIO'
+                        ? 'PAK RIO (OPERATIONAL)'
+                        : 'IBU HILDA (EXECUTIVE)'
+                    }`
+                  : `APPROVAL SUPERVISOR · ${currentUser.name.toUpperCase()}`}
               </span>
             </span>
             {pendingCount > 0 && (
@@ -1117,17 +1291,24 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                           req.hasDoctorNote
                         )}
                       </span>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                          req.resolvedStatus === 'APPROVED'
+                      {(() => {
+                        const stage = getLeaveStageBadgeInfo(req);
+                        const badgeCls =
+                          stage.tone === 'approved'
                             ? 'bg-emerald-500/20 text-emerald-400'
-                            : req.resolvedStatus === 'REJECTED'
+                            : stage.tone === 'rejected'
                             ? 'bg-rose-500/20 text-rose-400'
-                            : 'bg-amber-500/20 text-amber-400'
-                        }`}
-                      >
-                        {req.resolvedStatus}
-                      </span>
+                            : stage.tone === 'pending_sup'
+                            ? 'bg-purple-500/20 text-purple-300'
+                            : 'bg-amber-500/20 text-amber-400';
+                        return (
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${badgeCls}`}
+                          >
+                            {stage.label}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {req.requestType === 'SWAP_OFF' ? (
@@ -1178,6 +1359,11 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                         Sisa Sakit (Tanpa Surat):{' '}
                         {empQuota.sickWithoutLetterRemainingDays}/3 hr
                       </span>
+                      {req.supervisorApprovedBy && (
+                        <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/30 text-[10px] text-indigo-300">
+                          Supervisor Approved: {req.supervisorApprovedBy}
+                        </span>
+                      )}
                       {(req.reviewedBy || req.approvedByExec) && (
                         <span className="px-2 py-0.5 rounded bg-purple-500/15 text-[10px] text-purple-300">
                           Approval Pak Rio / Ibu Hilda:{' '}
@@ -1234,17 +1420,33 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                       type="button"
                       disabled={processingId === req.id}
                       data-testid={`approve-leave-btn-${req.id}`}
-                      onClick={() => handleDecision(req.id, 'APPROVED')}
+                      onClick={() =>
+                        handleDecision(
+                          req.id,
+                          'APPROVED',
+                          Boolean(req.isSupPendingForViewer && !req.isExecReadyForViewer)
+                        )
+                      }
                       className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>Approve</span>
+                      <span>
+                        {req.isSupPendingForViewer && !req.isExecReadyForViewer
+                          ? 'Approve (Supervisor)'
+                          : 'Approve'}
+                      </span>
                     </button>
                     <button
                       type="button"
                       disabled={processingId === req.id}
                       data-testid={`reject-leave-btn-${req.id}`}
-                      onClick={() => handleDecision(req.id, 'REJECTED')}
+                      onClick={() =>
+                        handleDecision(
+                          req.id,
+                          'REJECTED',
+                          Boolean(req.isSupPendingForViewer && !req.isExecReadyForViewer)
+                        )
+                      }
                       className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <XCircle className="w-3.5 h-3.5" />

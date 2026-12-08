@@ -156,6 +156,8 @@ import {
   hasGlobalPettyCashAccess,
   isPettyCashFundHolder,
   canTopUpPettyCashBudget,
+  canViewPettyCashLedger,
+  isFinanceNotificationRecipient,
   canUserAccessPcEvent,
   filterAccessiblePcEvents,
   mapPcEventRowToEventBudgetRecord,
@@ -189,6 +191,8 @@ import {
   encodeLeaveReasonWithSickMode,
   encodeLeaveAttachmentUrlWithMeta,
   canApproveLeave,
+  resolveInitialLeaveSupervisorStatus,
+  canUserApproveLeaveAsSupervisor,
   isVehicleApprover,
   sanitizeAvatarOutfitForUser,
   AUTO_CHECKOUT_SYSTEM_NOTE,
@@ -214,6 +218,7 @@ import {
   isPushNotificationSupported,
   requestAndSubscribePushNotification,
   showLocalPwaNotification,
+  dispatchFinancePettyCashNotification,
 } from './services/pwaNotifications';
 import {
   PettyCashTab,
@@ -325,6 +330,10 @@ export default function App() {
     return true;
   });
   const isExplicitAuthInProgressRef = useRef<boolean>(false);
+  const isAuthenticatedRef = useRef<boolean>(isAuthenticated);
+  useEffect(() => {
+    isAuthenticatedRef.current = isAuthenticated;
+  }, [isAuthenticated]);
   const clockOutFileInputRef = useRef<HTMLInputElement | null>(null);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
   const splashTimerRef = useRef<number | null>(null);
@@ -375,8 +384,26 @@ export default function App() {
   const [loginError, setLoginError] = useState<string>('');
   const [isGoogleConnected, setIsGoogleConnected] = useState<boolean>(false);
 
-  // Navigation Tab
-  const [activeTab, setActiveTab] = useState<NavTab>('home');
+  // Navigation Tab (restored across mobile browser background/camera reload)
+  const [activeTab, setActiveTab] = useState<NavTab>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = window.sessionStorage.getItem('futari_active_tab_v1') as NavTab | null;
+        if (saved) return saved;
+      } catch {
+        // Ignore
+      }
+    }
+    return 'home';
+  });
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.sessionStorage.setItem('futari_active_tab_v1', activeTab);
+    } catch {
+      // Ignore
+    }
+  }, [activeTab]);
 
   // Real-Time Live Clock updated every minute via setInterval
   const [currentTime, setCurrentTime] = useState<Date>(() => new Date());
@@ -578,12 +605,49 @@ export default function App() {
   const [leaveRecords, setLeaveRecords] = useState<LeaveRecordItem[]>(
     INITIAL_LEAVE_RECORDS
   );
-  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState<boolean>(false);
+  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        return window.sessionStorage.getItem('futari_leave_modal_open_v1') === '1';
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  });
   const [leaveModalPresetType, setLeaveModalPresetType] =
-    useState<LeaveRequestTypeCode>('ANNUAL_LEAVE');
+    useState<LeaveRequestTypeCode>(() => {
+      if (typeof window !== 'undefined') {
+        try {
+          const savedType = window.sessionStorage.getItem(
+            'futari_leave_modal_type_v1'
+          ) as LeaveRequestTypeCode | null;
+          if (savedType) return savedType;
+        } catch {
+          // Ignore
+        }
+      }
+      return 'ANNUAL_LEAVE';
+    });
   const openLeaveModalWithType = (preset: LeaveRequestTypeCode = 'ANNUAL_LEAVE') => {
     setLeaveModalPresetType(preset);
     setIsLeaveModalOpen(true);
+    try {
+      window.sessionStorage.setItem('futari_leave_modal_open_v1', '1');
+      window.sessionStorage.setItem('futari_leave_modal_type_v1', preset);
+    } catch {
+      // Ignore
+    }
+  };
+  const closeLeaveModal = () => {
+    setIsLeaveModalOpen(false);
+    try {
+      window.sessionStorage.removeItem('futari_leave_modal_open_v1');
+      window.sessionStorage.removeItem('futari_leave_modal_type_v1');
+      window.sessionStorage.removeItem('futari_leave_draft_v1');
+    } catch {
+      // Ignore
+    }
   };
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>(
     INITIAL_CALENDAR_EVENTS
@@ -696,7 +760,7 @@ export default function App() {
       const fullQuery = await supabase
         .from('pc_events')
         .select(
-          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget, top_up_history'
+          'id, created_at, event_name, created_by, authorized_personnel, is_completed, approved_budget, budget_history'
         )
         .order('created_at', { ascending: false });
 
@@ -1165,6 +1229,9 @@ export default function App() {
     };
   }, [staffList, currentUser.email]);
 
+  const [pendingAutoClockOutAction, setPendingAutoClockOutAction] =
+    useState<boolean>(false);
+
   // Sync ?tab= query param and Service Worker `OPEN_PORTAL_TAB` notification clicks
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -1185,14 +1252,21 @@ export default function App() {
     if (tabParam && validTabs.includes(tabParam)) {
       setActiveTab(tabParam);
     }
+    if (params.get('action') === 'clock_out') {
+      setActiveTab('attendance');
+      setPendingAutoClockOutAction(true);
+    }
 
     if ('serviceWorker' in navigator) {
       const handleSwMessage = (event: MessageEvent) => {
-        if (
-          event.data?.type === 'OPEN_PORTAL_TAB' &&
-          validTabs.includes(event.data.tab)
-        ) {
-          setActiveTab(event.data.tab as NavTab);
+        if (event.data?.type === 'OPEN_PORTAL_TAB') {
+          if (validTabs.includes(event.data.tab)) {
+            setActiveTab(event.data.tab as NavTab);
+          }
+          if (event.data.action === 'clock_out') {
+            setActiveTab('attendance');
+            setPendingAutoClockOutAction(true);
+          }
         }
       };
       navigator.serviceWorker.addEventListener('message', handleSwMessage);
@@ -1206,6 +1280,35 @@ export default function App() {
   const [pwaNotifPerm, setPwaNotifPerm] = useState(
     () => getNotificationPermissionStatus()
   );
+
+  // In-App Finance Bell Notification Feed (for Petty Cash Uang Masuk / Uang Keluar)
+  interface FinanceInAppNotification {
+    id: string;
+    mutationType: 'IN' | 'OUT';
+    title: string;
+    message: string;
+    createdAt: string;
+    read: boolean;
+  }
+  const [financeInAppNotifs, setFinanceInAppNotifs] = useState<
+    FinanceInAppNotification[]
+  >([]);
+  const [isFinanceNotifDropdownOpen, setIsFinanceNotifDropdownOpen] =
+    useState<boolean>(false);
+
+  const pushFinanceInAppNotif = (
+    item: Omit<FinanceInAppNotification, 'id' | 'createdAt' | 'read'>
+  ) => {
+    setFinanceInAppNotifs((prev) => [
+      {
+        ...item,
+        id: `fin_notif_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        createdAt: new Date().toISOString(),
+        read: false,
+      },
+      ...prev.slice(0, 29),
+    ]);
+  };
 
   const handleTogglePhonePwaNotifications = async () => {
     const res = await requestAndSubscribePushNotification(
@@ -1309,22 +1412,95 @@ export default function App() {
     };
   }, [staffList]);
 
-  // Realtime subscription to `pc_events` and `pc_transactions` in Supabase for live Petty Cash sync
+  // Realtime subscription to `pc_events` and `pc_transactions` in Supabase for live Petty Cash sync & Finance alerts
   useEffect(() => {
     const pettyCashChannel = supabase
       .channel('portal-petty-cash-realtime')
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'pc_events' },
-        () => {
+        (payload: any) => {
           fetchPettyCashMasterDetailFromSupabase();
+          if (!isFinanceNotificationRecipient(currentUser)) return;
+          const evType = payload?.eventType;
+          const newRow = payload?.new;
+          const oldRow = payload?.old;
+          if (!newRow) return;
+
+          if (evType === 'INSERT' && Number(newRow.approved_budget) > 0) {
+            const amtStr = formatIDR(Number(newRow.approved_budget) || 0);
+            const evName = String(newRow.event_name || 'Event Petty Cash');
+            const actor = String(newRow.created_by || 'Staf');
+            const title = `[Uang Masuk Petty Cash] ${evName}`;
+            const message = `Plafon Dana Awal Event: ${amtStr} (oleh ${actor})`;
+            pushFinanceInAppNotif({ mutationType: 'IN', title, message });
+            showToast({ type: 'info', title, message });
+            void showLocalPwaNotification({
+              title,
+              body: message,
+              tag: `pc-in-${newRow.id}`,
+              tab: 'pettycash',
+            });
+          } else if (evType === 'UPDATE') {
+            const oldB = Number(oldRow?.approved_budget) || 0;
+            const newB = Number(newRow.approved_budget) || 0;
+            const diff = newB - oldB;
+            if (diff > 0) {
+              const evName = String(newRow.event_name || 'Event Petty Cash');
+              const rawHist = Array.isArray(newRow.budget_history)
+                ? newRow.budget_history
+                : [];
+              const latest = rawHist[rawHist.length - 1];
+              const actor = String(
+                latest?.added_by_name || latest?.added_by || newRow.created_by || 'Tim'
+              );
+              const note = latest?.note ? ` — ${latest.note}` : '';
+              const title = `[Uang Masuk Petty Cash] ${evName}`;
+              const message = `Tambah Budget +${formatIDR(diff)}${note} (oleh ${actor})`;
+              pushFinanceInAppNotif({ mutationType: 'IN', title, message });
+              showToast({ type: 'info', title, message });
+              void showLocalPwaNotification({
+                title,
+                body: message,
+                tag: `pc-topup-${newRow.id}-${Date.now()}`,
+                tab: 'pettycash',
+              });
+            }
+          }
         }
       )
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'pc_transactions' },
-        () => {
+        (payload: any) => {
           fetchPettyCashMasterDetailFromSupabase();
+          if (
+            payload?.eventType === 'INSERT' &&
+            payload?.new &&
+            isFinanceNotificationRecipient(currentUser)
+          ) {
+            const tx = payload.new;
+            const matchedEv = eventsList.find(
+              (ev) => String(ev.eventId) === String(tx.event_id)
+            );
+            const evName =
+              matchedEv?.event_name ||
+              matchedEv?.eventName ||
+              `Event #${tx.event_id}`;
+            const merchant = String(tx.merchant || 'Transaksi Struk');
+            const amtStr = formatIDR(Number(tx.amount) || 0);
+            const actor = String(tx.submitted_by || 'Pemegang Dana');
+            const title = `[Pengeluaran Petty Cash] ${evName}`;
+            const message = `${merchant} · ${amtStr} (oleh ${actor})`;
+            pushFinanceInAppNotif({ mutationType: 'OUT', title, message });
+            showToast({ type: 'info', title, message });
+            void showLocalPwaNotification({
+              title,
+              body: message,
+              tag: `pc-out-${tx.id}`,
+              tab: 'pettycash',
+            });
+          }
         }
       )
       .subscribe();
@@ -1332,7 +1508,7 @@ export default function App() {
     return () => {
       supabase.removeChannel(pettyCashChannel);
     };
-  }, [staffList]);
+  }, [staffList, currentUser, eventsList]);
 
   // Realtime subscription to `personnel` table in Supabase so break_status & avatar changes sync live across all connected users
   useEffect(() => {
@@ -1483,6 +1659,24 @@ export default function App() {
   const canTopUpBudget = useMemo(
     () => canTopUpPettyCashBudget(currentUser),
     [currentUser]
+  );
+
+  const canViewPettyCashBukuKas = useMemo(
+    () => canViewPettyCashLedger(currentUser),
+    [currentUser]
+  );
+
+  const isFinanceUser = useMemo(
+    () => isFinanceNotificationRecipient(currentUser),
+    [currentUser]
+  );
+
+  const financeRecipientEmails = useMemo(
+    () =>
+      staffList
+        .filter((s) => isFinanceNotificationRecipient(s))
+        .map((s) => s.email),
+    [staffList]
   );
 
   const activeEventBudget = useMemo<EventBudgetRecord>(() => {
@@ -1712,6 +1906,9 @@ export default function App() {
       body: 'Anda masih tercatat Checked-In (15 menit menuju pukul 20:00 WIB). Segera Clock-Out jika tidak lembur.',
       tag: `overtime-reminder-1945-${todayWib}`,
       tab: 'attendance',
+      action: 'clock_out',
+      url: '/?tab=attendance&action=clock_out',
+      actions: [{ action: 'clock_out', title: 'Clock Out Sekarang' }],
     });
   }, [isAuthenticated, activeCurrentUserCheckIn, currentTime, currentUser.email]);
 
@@ -2168,8 +2365,10 @@ export default function App() {
         (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
         session.user.email
       ) {
+        const isFirstColdSignIn =
+          event === 'SIGNED_IN' && !isAuthenticatedRef.current;
         try {
-          if (event === 'SIGNED_IN') {
+          if (isFirstColdSignIn) {
             setIsInitializing(true);
           }
           const staff = await fetchAndApplySupabasePersonnelProfile(
@@ -2179,7 +2378,7 @@ export default function App() {
               session.user.user_metadata?.full_name
           );
           if (staff && isMounted) {
-            if (event === 'SIGNED_IN') {
+            if (isFirstColdSignIn) {
               await preloadInitialPortalData();
             }
             if (isMounted) {
@@ -2189,7 +2388,7 @@ export default function App() {
         } catch {
           // Handled in explicit login flow
         } finally {
-          if (isMounted && event === 'SIGNED_IN') {
+          if (isMounted && isFirstColdSignIn) {
             setIsInitializing(false);
           }
         }
@@ -3690,6 +3889,19 @@ export default function App() {
     setIsOvertimeModalOpen(true);
   };
 
+  useEffect(() => {
+    if (!pendingAutoClockOutAction || !isAuthenticated) return;
+    if (
+      activeCurrentUserCheckIn &&
+      activeCurrentUserCheckIn.status === 'checked_in' &&
+      !activeCurrentUserCheckIn.checkOutTime
+    ) {
+      setPendingAutoClockOutAction(false);
+      setActiveTab('attendance');
+      handleEvaluateClockOutRule();
+    }
+  }, [pendingAutoClockOutAction, isAuthenticated, activeCurrentUserCheckIn]);
+
   const handleConfirmClockOutCapture = async (
     payload: CheckOutCapturePayload
   ) => {
@@ -4109,6 +4321,17 @@ export default function App() {
           parsedBudget
         )} berhasil disimpan ke pc_events (${combinedAuthorizedEmails.length} personel diotorisasi).`,
       });
+      if (parsedBudget > 0) {
+        void dispatchFinancePettyCashNotification({
+          mutationType: 'IN',
+          eventName: cleanEventName,
+          detail: 'Plafon Dana Awal Event Baru',
+          amountFormatted: formatIDR(parsedBudget),
+          actorName: currentUser.name || currentUser.email,
+          financeEmails: financeRecipientEmails,
+          currentUserIsFinance: isFinanceUser,
+        });
+      }
     } catch (err: any) {
       setBudgetModalError(
         err?.message || 'Gagal menyimpan event baru ke Supabase pc_events.'
@@ -4205,19 +4428,30 @@ export default function App() {
       Number(activeEventBudget.approved_budget ?? activeEventBudget.approvedBudget) || 0;
     const newApprovedBudget = currentBudget + cleanAdd;
 
+    const nowIso = new Date().toISOString();
     const newEntry: PettyCashTopUpEntry = {
       id: `topup_${Date.now()}`,
       amount: cleanAdd,
       note: input.note.trim(),
       addedByName: currentUser.name || currentUser.email,
       addedByEmail: currentUser.email,
-      addedAt: new Date().toISOString(),
+      addedAt: nowIso,
+      added_by: currentUser.email || currentUser.name,
+      created_at: nowIso,
     };
 
     const existingHistory = Array.isArray(activeEventBudget.topUpHistory)
       ? activeEventBudget.topUpHistory
       : [];
     const updatedHistory = [...existingHistory, newEntry];
+    const dbBudgetHistoryPayload = updatedHistory.map((item) => ({
+      id: item.id,
+      amount: item.amount,
+      note: item.note,
+      added_by: item.added_by || item.addedByEmail || item.addedByName,
+      added_by_name: item.addedByName,
+      created_at: item.created_at || item.addedAt,
+    }));
 
     setIsToppingUpPcBudget(true);
     try {
@@ -4225,11 +4459,11 @@ export default function App() {
         .from('pc_events')
         .update({
           approved_budget: newApprovedBudget,
-          top_up_history: updatedHistory,
+          budget_history: dbBudgetHistoryPayload,
         })
         .eq('id', dbEventId);
 
-      // Fallback if `top_up_history` column has not yet been added to `pc_events`
+      // Fallback if `budget_history` column has not yet been added to `pc_events`
       if (error) {
         const fallbackUpdate = await supabase
           .from('pc_events')
@@ -4271,6 +4505,18 @@ export default function App() {
         message: `Plafon event "${
           activeEventBudget.event_name || activeEventBudget.eventName
         }" kini menjadi ${formatIDR(newApprovedBudget)}.`,
+      });
+      void dispatchFinancePettyCashNotification({
+        mutationType: 'IN',
+        eventName:
+          activeEventBudget.event_name || activeEventBudget.eventName,
+        detail: input.note.trim()
+          ? `Tambah Budget: ${input.note.trim()}`
+          : 'Penambahan Plafon Budget Event',
+        amountFormatted: `+${formatIDR(cleanAdd)}`,
+        actorName: currentUser.name || currentUser.email,
+        financeEmails: financeRecipientEmails,
+        currentUserIsFinance: isFinanceUser,
       });
     } finally {
       setIsToppingUpPcBudget(false);
@@ -4351,6 +4597,17 @@ export default function App() {
       );
       setEventsList((prev) => [targetEvent!, ...prev]);
       setSelectedEventId(targetEvent.eventId);
+      if (customBudget > 0) {
+        void dispatchFinancePettyCashNotification({
+          mutationType: 'IN',
+          eventName: cleanCustomEventName,
+          detail: 'Plafon Dana Awal Event Baru',
+          amountFormatted: formatIDR(customBudget),
+          actorName: currentUser.name || submitterEmail,
+          financeEmails: financeRecipientEmails,
+          currentUserIsFinance: isFinanceUser,
+        });
+      }
     }
 
     if (!targetEvent || targetEvent.eventId === 'evt_none') {
@@ -4468,6 +4725,15 @@ export default function App() {
         message: `Transaksi sebesar ${formatIDR(
           cleanAmount
         )} berhasil diunggah ke petty_cash_receipts & disimpan di pc_transactions.`,
+      });
+      void dispatchFinancePettyCashNotification({
+        mutationType: 'OUT',
+        eventName: targetEvent.event_name || targetEvent.eventName,
+        detail: `${cleanMerchant} (${input.category})`,
+        amountFormatted: formatIDR(cleanAmount),
+        actorName: currentUser.name || submitterEmail,
+        financeEmails: financeRecipientEmails,
+        currentUserIsFinance: isFinanceUser,
       });
     } finally {
       setIsSubmittingPcTransaction(false);
@@ -4710,6 +4976,11 @@ export default function App() {
       }
     );
 
+    const initialSupervisorStatus = resolveInitialLeaveSupervisorStatus(
+      currentUser,
+      payload.requestType
+    );
+
     const dbRow: Record<string, any> = {
       user_id: validUuid,
       employee_name: currentUser.name,
@@ -4726,13 +4997,25 @@ export default function App() {
       reason: encodedReason,
       attachment_url: encodedAttachment,
       status: 'PENDING',
+      supervisor_status: initialSupervisorStatus,
     };
 
-    const { data: inserted, error } = await supabase
+    let { data: inserted, error } = await supabase
       .from('leave_requests')
       .insert([dbRow])
       .select('*')
       .single();
+
+    if (error && error.message?.toLowerCase().includes('supervisor_status')) {
+      const { supervisor_status: _omit, ...fallbackRow } = dbRow;
+      const fallbackRes = await supabase
+        .from('leave_requests')
+        .insert([fallbackRow])
+        .select('*')
+        .single();
+      inserted = fallbackRes.data;
+      error = fallbackRes.error;
+    }
 
     if (error) {
       throw new Error(
@@ -4751,7 +5034,85 @@ export default function App() {
     showToast({
       type: 'success',
       title: 'Pengajuan Izin / Cuti Terkirim',
-      message: `Pengajuan ${payload.requestType} (${payload.startDate}) berhasil disimpan ke Supabase dengan status PENDING.`,
+      message:
+        initialSupervisorStatus === 'pending'
+          ? `Pengajuan ${payload.requestType} (${payload.startDate}) tersimpan dan menunggu persetujuan Supervisor terlebih dahulu.`
+          : `Pengajuan ${payload.requestType} (${payload.startDate}) tersimpan dan langsung diteruskan untuk Approval Pak Rio / Ibu Hilda.`,
+    });
+  };
+
+  const handleSupervisorReviewLeaveRequest = async (
+    leaveId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) => {
+    const targetLeave = leaveRecords.find((lv) => lv.id === leaveId);
+    if (
+      !targetLeave ||
+      !canUserApproveLeaveAsSupervisor(currentUser, targetLeave, staffList)
+    ) {
+      throw new Error(
+        'Hanya Supervisor langsung dari karyawan terkait yang berhak memproses tahap ini.'
+      );
+    }
+
+    const nowIso = new Date().toISOString();
+    const updatePayload: Record<string, any> = {
+      supervisor_status: decision,
+      supervisor_approved_by: currentUser.name,
+      supervisor_approved_at: nowIso,
+    };
+    if (decision === 'rejected') {
+      updatePayload.status = 'REJECTED';
+      updatePayload.reviewed_by = currentUser.name;
+      updatePayload.review_note = reviewNote ?? null;
+    }
+
+    const { error } = await supabase
+      .from('leave_requests')
+      .update(updatePayload)
+      .eq('id', leaveId);
+
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Memproses Approval Supervisor',
+        message: error.message,
+      });
+      return;
+    }
+
+    setLeaveRecords((prev) =>
+      prev.map((lv) =>
+        lv.id === leaveId
+          ? {
+              ...lv,
+              supervisorStatus: decision,
+              supervisorApprovedBy: currentUser.name,
+              supervisorApprovedAt: nowIso,
+              status: decision === 'rejected' ? 'Rejected' : lv.status,
+              approvalStatus:
+                decision === 'rejected' ? 'REJECTED' : lv.approvalStatus,
+              reviewedBy: decision === 'rejected' ? currentUser.name : lv.reviewedBy,
+              reviewNote:
+                decision === 'rejected'
+                  ? reviewNote ?? lv.reviewNote ?? null
+                  : lv.reviewNote,
+            }
+          : lv
+      )
+    );
+    await fetchLeaveRequestsFromSupabase();
+    showToast({
+      type: decision === 'approved' ? 'success' : 'warning',
+      title:
+        decision === 'approved'
+          ? 'Disetujui Supervisor — Diteruskan ke Pak Rio / Ibu Hilda'
+          : 'Pengajuan Ditolak oleh Supervisor',
+      message:
+        decision === 'approved'
+          ? `Approval tahap Supervisor oleh ${currentUser.name} berhasil. Pengajuan kini masuk antrean Pak Rio & Ibu Hilda.`
+          : `Pengajuan telah ditolak oleh Supervisor (${currentUser.name}).`,
     });
   };
 
@@ -6344,8 +6705,90 @@ export default function App() {
             </span>
           </div>
 
-          {/* Zone 3: PWA Notification Bell (Mobile/PWA Only) + Theme Toggle */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Finance Petty Cash Bell + PWA Notification Bell (Mobile/PWA Only) + Theme Toggle */}
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {isFinanceUser && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsFinanceNotifDropdownOpen((prev) => !prev);
+                    setFinanceInAppNotifs((prev) =>
+                      prev.map((n) => ({ ...n, read: true }))
+                    );
+                  }}
+                  data-testid="finance-pettycash-bell-btn"
+                  title="Notifikasi Mutasi Petty Cash (Khusus Finance)"
+                  className={`relative px-2 sm:px-2.5 py-1.5 rounded-lg text-xs font-medium border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    isDark
+                      ? 'border-amber-500/40 bg-slate-900/80 text-amber-400 hover:bg-slate-800'
+                      : 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                  }`}
+                >
+                  <Bell className="w-3.5 h-3.5" />
+                  <span className="hidden lg:inline">Notif Petty Cash</span>
+                  {financeInAppNotifs.filter((n) => !n.read).length > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold bg-rose-500 text-white">
+                      {financeInAppNotifs.filter((n) => !n.read).length}
+                    </span>
+                  )}
+                </button>
+
+                {isFinanceNotifDropdownOpen && (
+                  <div
+                    data-testid="finance-pettycash-notif-dropdown"
+                    className={`absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] rounded-2xl border shadow-2xl z-50 overflow-hidden ${
+                      isDark
+                        ? 'bg-slate-900 border-slate-700 text-slate-100'
+                        : 'bg-white border-slate-200 text-slate-900'
+                    }`}
+                  >
+                    <div className="px-3.5 py-2.5 border-b border-slate-800/40 flex items-center justify-between">
+                      <span className="text-xs font-bold text-[#00B4D8]">
+                        Notifikasi Petty Cash (Finance)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setIsFinanceNotifDropdownOpen(false)}
+                        className="p-1 rounded hover:bg-slate-800/50 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                    {financeInAppNotifs.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-slate-400">
+                        Belum ada notifikasi mutasi Petty Cash pada sesi ini.
+                      </div>
+                    ) : (
+                      <div className="max-h-72 overflow-y-auto divide-y divide-slate-800/40">
+                        {financeInAppNotifs.map((n) => (
+                          <button
+                            key={n.id}
+                            type="button"
+                            onClick={() => {
+                              setIsFinanceNotifDropdownOpen(false);
+                              setActiveTab('pettycash');
+                            }}
+                            className="w-full text-left p-3 hover:bg-slate-800/30 transition-colors cursor-pointer space-y-0.5"
+                          >
+                            <p
+                              className={`text-[11px] font-bold ${
+                                n.mutationType === 'IN'
+                                  ? 'text-emerald-400'
+                                  : 'text-rose-400'
+                              }`}
+                            >
+                              {n.title}
+                            </p>
+                            <p className="text-[11px] opacity-85">{n.message}</p>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {isPushNotificationSupported() && (
               <button
                 type="button"
@@ -7494,6 +7937,7 @@ export default function App() {
                   staffList={staffList}
                   leaves={leaveRecords}
                   onReviewLeaveRequest={handleReviewLeaveRequest}
+                  onSupervisorReviewLeaveRequest={handleSupervisorReviewLeaveRequest}
                   isDark={isDark}
                 />
               </div>
@@ -8323,6 +8767,7 @@ export default function App() {
               hasFullAccess={hasFullPettyCashAccess}
               canInputPettyCash={canInputPettyCash}
               canTopUpBudget={canTopUpBudget}
+              canViewLedger={canViewPettyCashBukuKas}
               visibleEvents={visibleEventsList}
               activeEvent={activeEventBudget}
               activeExpenses={activeEventExpenses}
@@ -8579,7 +9024,7 @@ export default function App() {
                 {activeOvertimeStartLabel}
               </strong>{' '}
               ({isTodayWeekendWib ? 'Akhir Pekan / Weekend' : 'Hari Kerja Senin–Jumat'}).
-              Silakan konfirmasi jika Anda sedang lembur, atau klik <strong>Check-Out Sekarang</strong>{' '}
+              Silakan konfirmasi jika Anda sedang lembur, atau klik <strong>Clock Out Sekarang</strong>{' '}
               dan isi Deskripsi Pekerjaan Hari Ini jika pekerjaan Anda sudah selesai.
             </p>
 
@@ -8595,7 +9040,7 @@ export default function App() {
                 className="px-4 py-2.5 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-rose-600 to-pink-600 hover:opacity-95 flex items-center justify-center gap-1.5 shadow-md"
               >
                 <LogOut className="w-4 h-4" />
-                <span>Check-Out Sekarang</span>
+                <span>Clock Out Sekarang</span>
               </button>
               <button
                 type="button"
@@ -8935,7 +9380,7 @@ export default function App() {
       <LeaveRequestModal
         isOpen={isLeaveModalOpen}
         initialType={leaveModalPresetType}
-        onClose={() => setIsLeaveModalOpen(false)}
+        onClose={closeLeaveModal}
         currentUser={currentUser}
         leaves={leaveRecords}
         onSubmitRequest={handleCreateLeaveRequestFromModal}

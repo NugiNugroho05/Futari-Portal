@@ -63,6 +63,7 @@ interface PettyCashTabProps {
   hasFullAccess: boolean;
   canInputPettyCash: boolean;
   canTopUpBudget: boolean;
+  canViewLedger: boolean;
   visibleEvents: EventBudgetRecord[];
   activeEvent: EventBudgetRecord;
   activeExpenses: PettyCashRecord[];
@@ -94,6 +95,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   hasFullAccess,
   canInputPettyCash,
   canTopUpBudget,
+  canViewLedger,
   visibleEvents,
   activeEvent,
   activeExpenses,
@@ -1518,6 +1520,185 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
               </div>
             )}
           </div>
+
+          {/* Panel In-App Buku Kas (Debit & Kredit) — Khusus Role finance, exec, dan digital */}
+          {canViewLedger && activeEvent.eventId !== 'evt_none' && (
+            <div
+              data-testid="petty-cash-buku-kas-panel"
+              className={`rounded-2xl border overflow-hidden ${surfaceCard}`}
+            >
+              <div className="px-4 py-3 border-b border-slate-800/40 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400">
+                    Audit Realisasi Dana · Khusus Finance, Exec &amp; Digital
+                  </span>
+                  <h3 className="text-sm font-bold font-display">
+                    Buku Kas (Debit &amp; Kredit) — {activeEvent.event_name || activeEvent.eventName}
+                  </h3>
+                </div>
+                <span className="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+                  Real-Time Ledger
+                </span>
+              </div>
+
+              {(() => {
+                const topUps = Array.isArray(activeEvent.topUpHistory)
+                  ? activeEvent.topUpHistory
+                  : [];
+                const totalTopUpAmt = topUps.reduce(
+                  (sum, item) => sum + (Number(item.amount) || 0),
+                  0
+                );
+                const initialPlafon = Math.max(
+                  0,
+                  summary.approvedBudget - totalTopUpAmt
+                );
+                const sortedExpenses = [...activeExpenses].sort((a, b) =>
+                  (a.receipt_date || a.date || '').localeCompare(
+                    b.receipt_date || b.date || ''
+                  )
+                );
+
+                type LedgerRow = {
+                  id: string;
+                  tanggal: string;
+                  rincian: string;
+                  masuk: number | null;
+                  keluar: number | null;
+                  saldo: number;
+                };
+
+                const rows: LedgerRow[] = [];
+                let runningSaldo = 0;
+
+                // 1. Plafon Awal (Debit)
+                runningSaldo += initialPlafon;
+                rows.push({
+                  id: 'ledger_init',
+                  tanggal: activeEvent.dateRange || '-',
+                  rincian: 'Plafon Dana Awal Event (Approved Budget)',
+                  masuk: initialPlafon,
+                  keluar: null,
+                  saldo: runningSaldo,
+                });
+
+                // 2. Riwayat + Tambah Budget (Debit)
+                topUps.forEach((entry, idx) => {
+                  const amt = Number(entry.amount) || 0;
+                  runningSaldo += amt;
+                  const dt = (entry.created_at || entry.addedAt || '').slice(0, 10) || '-';
+                  const actor =
+                    entry.addedByName || entry.added_by || entry.addedByEmail || '-';
+                  rows.push({
+                    id: `ledger_topup_${entry.id || idx}`,
+                    tanggal: dt,
+                    rincian: `Penambahan Budget (${actor})${
+                      entry.note ? ` — ${entry.note}` : ''
+                    }`,
+                    masuk: amt,
+                    keluar: null,
+                    saldo: runningSaldo,
+                  });
+                });
+
+                // 3. Transaksi Pengeluaran (Kredit)
+                sortedExpenses.forEach((tx) => {
+                  const amt = Number(tx.amount) || 0;
+                  runningSaldo -= amt;
+                  rows.push({
+                    id: `ledger_tx_${tx.id}`,
+                    tanggal: tx.receipt_date || tx.date || '-',
+                    rincian: `${tx.merchant}${tx.category ? ` (${tx.category})` : ''}`,
+                    masuk: null,
+                    keluar: amt,
+                    saldo: runningSaldo,
+                  });
+                });
+
+                const finalSaldo = summary.approvedBudget - summary.totalSpent;
+
+                return (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs text-left">
+                      <thead
+                        className={
+                          isDark
+                            ? 'bg-slate-950/70 text-slate-300'
+                            : 'bg-slate-100 text-slate-700'
+                        }
+                      >
+                        <tr>
+                          <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
+                          <th className="py-2.5 px-3">Rincian Pemakaian</th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap text-emerald-400">
+                            Uang Masuk
+                          </th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap text-rose-400">
+                            Uang Keluar
+                          </th>
+                          <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                            Saldo
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/40">
+                        {rows.map((row) => (
+                          <tr
+                            key={row.id}
+                            className={
+                              isDark
+                                ? 'hover:bg-slate-950/40'
+                                : 'hover:bg-slate-50'
+                            }
+                          >
+                            <td className="py-2 px-3 font-mono whitespace-nowrap">
+                              {row.tanggal}
+                            </td>
+                            <td className="py-2 px-3 min-w-[200px]">
+                              {row.rincian}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-400 whitespace-nowrap">
+                              {row.masuk !== null ? formatIDR(row.masuk) : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-rose-400 whitespace-nowrap">
+                              {row.keluar !== null ? formatIDR(row.keluar) : '-'}
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono font-bold whitespace-nowrap">
+                              {formatIDR(row.saldo)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr
+                          className={`border-t-2 border-[#00B4D8]/40 font-bold ${
+                            isDark ? 'bg-slate-950/80' : 'bg-slate-100'
+                          }`}
+                        >
+                          <td colSpan={2} className="py-3 px-3 uppercase tracking-wide">
+                            TOTAL
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-emerald-400 whitespace-nowrap">
+                            {formatIDR(summary.approvedBudget)}
+                          </td>
+                          <td className="py-3 px-3 text-right font-mono text-rose-400 whitespace-nowrap">
+                            {formatIDR(summary.totalSpent)}
+                          </td>
+                          <td
+                            className={`py-3 px-3 text-right font-mono whitespace-nowrap ${
+                              finalSaldo < 0 ? 'text-rose-400' : 'text-[#00B4D8]'
+                            }`}
+                          >
+                            {formatIDR(finalSaldo)}
+                          </td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
         </>
       )}
 
