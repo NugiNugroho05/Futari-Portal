@@ -321,6 +321,8 @@ export interface WorkTaskItem {
   creatorId: string;
   creatorName: string;
   creatorRole: string;
+  creatorEmail?: string;
+  created_by?: string;
   startDate: string; // YYYY-MM-DD
   deadlineDate: string; // YYYY-MM-DD
   completed: boolean;
@@ -403,6 +405,7 @@ export interface LeaveRecordItem {
   requestType?: LeaveRequestTypeCode;
   workedDate?: string | null; // YYYY-MM-DD (Tanggal masuk event pada hari libur/weekend)
   hasDoctorNote?: boolean;
+  isDoctorNoteVerified?: boolean;
   estimatedArrivalTime?: string | null;
   attachmentUrl?: string | null;
   startDate: string; // YYYY-MM-DD
@@ -1328,10 +1331,16 @@ export function hasGlobalRoleAccess(
     roleNorm === 'developer' ||
     roleNorm === 'superadmin' ||
     roleNorm === 'founder & ceo' ||
+    roleNorm === 'operational' ||
+    roleNorm === 'operasional' ||
     roleNorm.includes('executive') ||
     divNorm === 'executive' ||
+    divNorm === 'operational' ||
+    divNorm === 'operasional' ||
     user.accessLevel === 'developer' ||
-    emailNorm === DEVELOPER_SUPERADMIN_EMAIL
+    emailNorm === DEVELOPER_SUPERADMIN_EMAIL ||
+    emailNorm === 'rio.futari@gmail.com' ||
+    emailNorm === 'rio@futari.id'
   );
 }
 
@@ -6027,6 +6036,105 @@ export function canModifyWorkTask(
   return false;
 }
 
+/**
+ * STRICT TASK DELETE OWNERSHIP (`canDeleteWorkTask`):
+ * Strictly allowed ONLY for:
+ * 1) The task creator (`creatorId` / `created_by` / creator name)
+ * 2) The assigned executor (`assigneeId` / `assigned_to` email)
+ * Hidden from everyone else.
+ */
+export function canDeleteWorkTask(
+  currentUser: StaffMemberRecord | null | undefined,
+  task: WorkTaskItem
+): boolean {
+  if (!currentUser || !task) return false;
+  const userEmail = (currentUser.email || '').trim().toLowerCase();
+  const userName = (currentUser.name || '').trim().toLowerCase();
+  const taskAssignedEmail = (task.assigned_to || '').trim().toLowerCase();
+  const taskCreatorEmail = (task.creatorEmail || task.created_by || '').trim().toLowerCase();
+  const taskCreatorName = (task.creatorName || '').trim().toLowerCase();
+
+  const isAssignee =
+    Boolean(currentUser.staffId && task.assigneeId === currentUser.staffId) ||
+    Boolean(userEmail && taskAssignedEmail && taskAssignedEmail === userEmail);
+
+  const isCreator =
+    Boolean(currentUser.staffId && task.creatorId === currentUser.staffId) ||
+    Boolean(userEmail && taskCreatorEmail && taskCreatorEmail === userEmail) ||
+    Boolean(userName && taskCreatorName && taskCreatorName === userName);
+
+  return isAssignee || isCreator;
+}
+
+const ID_DAYS_FULL = [
+  'Minggu',
+  'Senin',
+  'Selasa',
+  'Rabu',
+  'Kamis',
+  'Jumat',
+  'Sabtu',
+];
+const ID_DAYS_SHORT = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+const ID_MONTHS_FULL = [
+  'Januari',
+  'Februari',
+  'Maret',
+  'April',
+  'Mei',
+  'Juni',
+  'Juli',
+  'Agustus',
+  'September',
+  'Oktober',
+  'November',
+  'Desember',
+];
+const ID_MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'Mei',
+  'Jun',
+  'Jul',
+  'Agu',
+  'Sep',
+  'Okt',
+  'Nov',
+  'Des',
+];
+
+/**
+ * Formats an ISO date (`YYYY-MM-DD` or ISO timestamp) into Indonesian date with day name,
+ * e.g. `Rabu, 9 Desember 2026` (`full`) or `Rab, 09 Des 2026` (`short`).
+ */
+export function formatIndonesianDateWithDay(
+  dateInput: string | null | undefined,
+  style: 'short' | 'full' = 'short'
+): string {
+  const clean = (dateInput || '').trim().slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return dateInput || '-';
+  const [yStr, mStr, dStr] = clean.split('-');
+  const y = Number(yStr);
+  const m = Number(mStr);
+  const d = Number(dStr);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return clean;
+  const dayIdx = dt.getUTCDay();
+  if (style === 'full') {
+    return `${ID_DAYS_FULL[dayIdx]}, ${d} ${ID_MONTHS_FULL[m - 1]} ${y}`;
+  }
+  const dd = String(d).padStart(2, '0');
+  return `${ID_DAYS_SHORT[dayIdx]}, ${dd} ${ID_MONTHS_SHORT[m - 1]} ${y}`;
+}
+
+export function formatThousandsWithDots(rawValue: string | number): string {
+  const digits = String(rawValue ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
 export function addWorkTask(
   tasks: WorkTaskItem[],
   creator: StaffMemberRecord,
@@ -7518,17 +7626,22 @@ export const SICK_WITHOUT_LETTER_QUOTA_DAYS = 3;
 
 export function stripLeaveReasonPrefixTags(reason: string): string {
   return (reason || '')
-    .replace(/^\[(SURAT DOKTER|TANPA SURAT DOKTER)\]\s*/i, '')
+    .replace(
+      /^\[(SURAT DOKTER TERVERIFIKASI|SURAT DOKTER|TANPA SURAT DOKTER)\]\s*/i,
+      ''
+    )
     .trim();
 }
 
 export function encodeLeaveReasonWithSickMode(
   cleanReason: string,
   requestType: LeaveRequestTypeCode,
-  hasDoctorNote?: boolean
+  hasDoctorNote?: boolean,
+  isDoctorNoteVerified?: boolean
 ): string {
   const base = stripLeaveReasonPrefixTags(cleanReason);
   if (requestType !== 'SICK') return base;
+  if (isDoctorNoteVerified) return `[SURAT DOKTER TERVERIFIKASI] ${base}`;
   return hasDoctorNote
     ? `[SURAT DOKTER] ${base}`
     : `[TANPA SURAT DOKTER] ${base}`;
@@ -7536,7 +7649,12 @@ export function encodeLeaveReasonWithSickMode(
 
 export function encodeLeaveAttachmentUrlWithMeta(
   publicUrl: string | null | undefined,
-  meta: { email?: string; hasDoctorNote?: boolean; workedDate?: string | null }
+  meta: {
+    email?: string;
+    hasDoctorNote?: boolean;
+    docVerified?: boolean;
+    workedDate?: string | null;
+  }
 ): string | null {
   if (!publicUrl) return null;
   const cleanBase = publicUrl.split('#')[0];
@@ -7544,6 +7662,9 @@ export function encodeLeaveAttachmentUrlWithMeta(
   if (meta.email) params.set('email', meta.email.trim().toLowerCase());
   if (meta.hasDoctorNote !== undefined) {
     params.set('doctor_note', meta.hasDoctorNote ? '1' : '0');
+  }
+  if (meta.docVerified !== undefined) {
+    params.set('doc_verified', meta.docVerified ? '1' : '0');
   }
   if (meta.workedDate) {
     params.set('worked_date', meta.workedDate.trim());
@@ -7556,6 +7677,7 @@ export function decodeLeaveAttachmentUrlMeta(rawUrl?: string | null): {
   cleanUrl: string | null;
   email?: string;
   hasDoctorNote?: boolean;
+  docVerified?: boolean;
   workedDate?: string;
 } {
   if (!rawUrl || !rawUrl.trim()) return { cleanUrl: null };
@@ -7567,8 +7689,11 @@ export function decodeLeaveAttachmentUrlMeta(rawUrl?: string | null): {
     const docRaw = params.get('doctor_note');
     const hasDoctorNote =
       docRaw === '1' ? true : docRaw === '0' ? false : undefined;
+    const verRaw = params.get('doc_verified');
+    const docVerified =
+      verRaw === '1' ? true : verRaw === '0' ? false : undefined;
     const workedDate = params.get('worked_date') || undefined;
-    return { cleanUrl: cleanBase, email, hasDoctorNote, workedDate };
+    return { cleanUrl: cleanBase, email, hasDoctorNote, docVerified, workedDate };
   } catch {
     return { cleanUrl: cleanBase };
   }
@@ -7582,10 +7707,25 @@ export function detectSickWithDoctorNote(params: {
   if (typeof params.hasDoctorNote === 'boolean') return params.hasDoctorNote;
   const reasonStr = params.reason || '';
   if (/\[TANPA SURAT DOKTER\]/i.test(reasonStr)) return false;
-  if (/\[SURAT DOKTER\]/i.test(reasonStr)) return true;
+  if (/\[SURAT DOKTER(\s+TERVERIFIKASI)?\]/i.test(reasonStr)) return true;
   const decoded = decodeLeaveAttachmentUrlMeta(params.attachmentUrl);
   if (typeof decoded.hasDoctorNote === 'boolean') return decoded.hasDoctorNote;
   return Boolean(decoded.cleanUrl);
+}
+
+export function detectSickDoctorNoteVerified(params: {
+  isDoctorNoteVerified?: boolean;
+  reason?: string | null;
+  attachmentUrl?: string | null;
+}): boolean {
+  if (typeof params.isDoctorNoteVerified === 'boolean') {
+    return params.isDoctorNoteVerified;
+  }
+  const reasonStr = params.reason || '';
+  if (/\[SURAT DOKTER TERVERIFIKASI\]/i.test(reasonStr)) return true;
+  const decoded = decodeLeaveAttachmentUrlMeta(params.attachmentUrl);
+  if (typeof decoded.docVerified === 'boolean') return decoded.docVerified;
+  return false;
 }
 
 export function normalizeLeaveRequestType(
@@ -7681,6 +7821,14 @@ export function mapSupabaseLeaveRequestToRecord(
 
   const requestType = normalizeLeaveRequestType(row.request_type);
   const approvalStatus = normalizeLeaveApprovalStatus(row.status);
+  const isDoctorNoteVerified =
+    requestType === 'SICK'
+      ? detectSickDoctorNoteVerified({
+          reason: row.reason,
+          attachmentUrl: row.attachment_url,
+        })
+      : undefined;
+
   const hasDoctorNote =
     requestType === 'SICK'
       ? detectSickWithDoctorNote({
@@ -7688,7 +7836,6 @@ export function mapSupabaseLeaveRequestToRecord(
           attachmentUrl: row.attachment_url,
         })
       : undefined;
-
   const cleanReason = stripLeaveReasonPrefixTags(row.reason || '');
   const staffDisplayName = matchedStaff?.name || empNameClean || 'Karyawan Futari';
   const firstName = staffDisplayName.split(' ')[0];
@@ -7725,6 +7872,7 @@ export function mapSupabaseLeaveRequestToRecord(
     requestType,
     workedDate: resolvedWorkedDate,
     hasDoctorNote,
+    isDoctorNoteVerified,
     estimatedArrivalTime: row.estimated_arrival_time || null,
     attachmentUrl: decodedAtt.cleanUrl,
     startDate: row.start_date,
@@ -7860,7 +8008,13 @@ export function calculateEmployeeLeaveQuota(
         reason: lv.reason,
         attachmentUrl: lv.attachmentUrl,
       });
-      if (withDoc) {
+      const verifiedDoc = detectSickDoctorNoteVerified({
+        isDoctorNoteVerified: lv.isDoctorNoteVerified,
+        reason: lv.reason,
+        attachmentUrl: lv.attachmentUrl,
+      });
+      // Restore 3-day quota when Surat Dokter is verified (or legacy verified doc without pending flag)
+      if (verifiedDoc || (withDoc && lv.isDoctorNoteVerified !== false)) {
         sickWithLetterDays += days;
       } else {
         sickWithoutLetterUsedDays += days;
@@ -8197,11 +8351,20 @@ export function canApproveLeaveRequests(
 }
 
 /**
- * Checks whether a user is a Supervisor / Division Head (PM, Head of Design / Om Ulian, HRD, Finance, Executive, Dev)
- * whose leave requests bypass Step-1 supervisor approval (`supervisor_status = 'skipped'`).
+ * Checks whether a user is a Direct Report to Executive (PM, Head of Design / Om Ulian,
+ * HRD, Finance, Executive, Dev, or anyone reporting directly to Board of Founders / Executive),
+ * whose leave requests bypass Supervisor approval (`supervisor_status = 'skipped'`)
+ * and go straight to Pak Rio / Ibu Hilda for 1-step final approval.
  */
 export function isSupervisorOrDivisionHead(
-  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined
+  user:
+    | Pick<
+        StaffMemberRecord,
+        'name' | 'email' | 'role' | 'division' | 'divisionLabel'
+      >
+      & { supervisor?: string | null; supervisor_email?: string | null }
+    | null
+    | undefined
 ): boolean {
   if (!user) return false;
   if (canApproveLeave(user)) return true;
@@ -8211,8 +8374,19 @@ export function isSupervisorOrDivisionHead(
   const divLabelNorm = (user.divisionLabel || '').trim().toLowerCase();
   const emailNorm = (user.email || '').trim().toLowerCase();
   const nameNorm = stripHonorificName(user.name || '');
+  const supNorm = (user.supervisor || '').trim().toLowerCase();
+  const supEmailNorm = (user.supervisor_email || '').trim().toLowerCase();
+
+  const reportsToExec =
+    supNorm.includes('board of founders') ||
+    supNorm.includes('executive') ||
+    supNorm.includes('hilda') ||
+    supNorm.includes('rio') ||
+    supEmailNorm === 'hilda.futari@gmail.com' ||
+    supEmailNorm === 'rio.futari@gmail.com';
 
   return (
+    reportsToExec ||
     roleNorm === 'pm' ||
     roleNorm.includes('project manager') ||
     roleNorm.includes('head of design') ||
@@ -8238,19 +8412,23 @@ export function isSupervisorOrDivisionHead(
 }
 
 /**
- * Determines initial `supervisor_status` on leave submission:
- * - `LATE` (and `SICK`) -> `'skipped'` (straight to Pak Rio / Ibu Hilda)
- * - `ANNUAL_LEAVE`, `URGENT_LEAVE`, `SWAP_OFF`:
- *   - Supervisor / Division Head (PM, Head of Design / Om Ulian, HRD, Finance, Exec) -> `'skipped'`
- *   - Regular Staff -> `'pending'` (requires Step-1 Supervisor approval first)
+ * Determines initial `supervisor_status` on leave submission (1-Step Final Approval):
+ * - Direct Report to Executive / Division Heads (PM, Head of Design / Om Ulian, HRD, Finance, Executive)
+ *   -> `'skipped'` (1-step final approval by Pak Rio or Ibu Hilda).
+ * - Regular Staff (with a division Supervisor)
+ *   -> `'pending'` (1-step final approval directly by their Supervisor, for ALL types:
+ *      `ANNUAL_LEAVE`, `URGENT_LEAVE`, `LATE`, `SWAP_OFF`, `SICK`).
  */
 export function resolveInitialLeaveSupervisorStatus(
-  user: Pick<StaffMemberRecord, 'name' | 'email' | 'role' | 'division' | 'divisionLabel'> | null | undefined,
-  requestType: LeaveRequestTypeCode
+  user:
+    | (Pick<
+        StaffMemberRecord,
+        'name' | 'email' | 'role' | 'division' | 'divisionLabel'
+      > & { supervisor?: string | null; supervisor_email?: string | null })
+    | null
+    | undefined,
+  _requestType: LeaveRequestTypeCode
 ): LeaveSupervisorStatus {
-  if (requestType === 'LATE' || requestType === 'SICK') {
-    return 'skipped';
-  }
   if (isSupervisorOrDivisionHead(user)) {
     return 'skipped';
   }
@@ -8331,10 +8509,71 @@ export function canUserApproveLeaveAsSupervisor(
 
 export function isLeaveReadyForFinalExecApproval(leave: LeaveRecordItem): boolean {
   if (leave.approvalStatus !== 'PENDING') return false;
-  return (
-    leave.supervisorStatus === 'approved' ||
-    leave.supervisorStatus === 'skipped' ||
-    !leave.supervisorStatus
+  // 1-step final model: Pak Rio / Ibu Hilda ONLY approve direct-report / skipped requests.
+  // Regular staff requests (`supervisorStatus === 'pending'`) are finalized directly by their Supervisor.
+  return leave.supervisorStatus === 'skipped' || !leave.supervisorStatus;
+}
+
+/**
+ * Exclusive Leave Request Delete / Cancel RBAC:
+ * Strictly limited ONLY to `nuginugroho2005@gmail.com` and `rio.futari@gmail.com`.
+ * Hidden from everyone else (including Ibu Hilda, HRD/Izah, Supervisors, Admin, and applicants).
+ */
+export function canDeleteLeaveRequest(
+  user: Pick<StaffMemberRecord, 'email'> | null | undefined
+): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  return email === 'nuginugroho2005@gmail.com' || email === 'rio.futari@gmail.com';
+}
+
+/**
+ * Pure read-only HRD viewer check (`izah.futari@gmail.com` or `HRD` role/division).
+ */
+export function isHrdReadOnlyViewer(
+  user: Pick<StaffMemberRecord, 'email' | 'role' | 'division'> | null | undefined
+): boolean {
+  if (!user) return false;
+  const email = (user.email || '').trim().toLowerCase();
+  const roleNorm = (user.role || '').trim().toLowerCase();
+  const divNorm = String(user.division || '').trim().toLowerCase();
+  return email === 'izah.futari@gmail.com' || roleNorm === 'hrd' || divNorm === 'hrd';
+}
+
+/**
+ * Checks whether `viewer` can verify a follow-up Surat Dokter on a SICK leave request
+ * (Supervisor, HRD / Izah, or Executive / Pak Rio / Ibu Hilda).
+ */
+export function canVerifySickDoctorNote(
+  viewer: StaffMemberRecord | null | undefined,
+  leave: LeaveRecordItem,
+  staffList: StaffMemberRecord[]
+): boolean {
+  if (!viewer || !leave) return false;
+  const isSick =
+    leave.requestType === 'SICK' || leave.leaveType === 'Izin Sakit';
+  if (!isSick) return false;
+  if (!leave.attachmentUrl || leave.isDoctorNoteVerified) return false;
+
+  if (canApproveLeave(viewer) || isHrdReadOnlyViewer(viewer)) return true;
+
+  const applicant = staffList.find(
+    (s) =>
+      s.staffId === leave.staffId ||
+      (leave.staffEmail &&
+        s.email.toLowerCase() === leave.staffEmail.toLowerCase()) ||
+      s.name.toLowerCase() === leave.staffName.toLowerCase()
+  );
+  if (!applicant) return false;
+  if (isDirectReportOf(applicant, viewer)) return true;
+  const targetSup = resolveTargetSupervisorForApplicant(applicant, staffList);
+  return Boolean(
+    targetSup &&
+      (targetSup.staffId === viewer.staffId ||
+        (targetSup.email &&
+          viewer.email &&
+          targetSup.email.trim().toLowerCase() ===
+            viewer.email.trim().toLowerCase()))
   );
 }
 
@@ -8552,9 +8791,13 @@ export function findVehicleBookingConflict(params: {
   startIso: string;
   endIso: string;
   excludeBookingId?: string;
+  vehiclePlate?: string;
+  vehicleModel?: string;
 }): CalendarEventItem | null {
   const cleanVehicle = (params.vehicleLabel || '').trim().toLowerCase();
-  if (!cleanVehicle) return null;
+  const cleanPlate = (params.vehiclePlate || '').trim().toLowerCase();
+  const cleanModel = (params.vehicleModel || '').trim().toLowerCase();
+  if (!cleanVehicle && !cleanPlate && !cleanModel) return null;
 
   const startMs = new Date(params.startIso).getTime();
   const endMs = new Date(params.endIso).getTime();
@@ -8568,7 +8811,16 @@ export function findVehicleBookingConflict(params: {
     if (b.approval_status === 'REJECTED') continue;
 
     const bVehicle = (b.vehicle || b.vehicleName || '').trim().toLowerCase();
-    if (!bVehicle || bVehicle !== cleanVehicle) continue;
+    if (!bVehicle) continue;
+
+    const isExactMatch = Boolean(cleanVehicle && bVehicle === cleanVehicle);
+    const isPlateMatch = Boolean(
+      cleanPlate && cleanPlate !== '-' && bVehicle.includes(cleanPlate)
+    );
+    const isModelMatch = Boolean(
+      cleanModel && !cleanPlate && bVehicle.includes(cleanModel)
+    );
+    if (!isExactMatch && !isPlateMatch && !isModelMatch) continue;
 
     const bStart = new Date(
       b.start_time || `${b.startDate}T09:00:00`

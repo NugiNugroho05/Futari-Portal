@@ -14,6 +14,8 @@ import {
   ShieldCheck,
   RefreshCw,
   Eye,
+  Trash2,
+  ChevronDown,
 } from 'lucide-react';
 import {
   StaffMemberRecord,
@@ -32,6 +34,10 @@ import {
   canUserApproveLeaveAsSupervisor,
   isLeaveReadyForFinalExecApproval,
   getLeaveStageBadgeInfo,
+  canDeleteLeaveRequest,
+  isHrdReadOnlyViewer,
+  canVerifySickDoctorNote,
+  formatIndonesianDateWithDay,
   toJakartaDateKey,
 } from '../utils/futariLogic';
 import { uploadPortalAttachment } from '../utils/portalStorage';
@@ -86,7 +92,6 @@ export const LeaveQuotaSummaryWidget: React.FC<LeaveQuotaSummaryWidgetProps> = (
   );
 
   const resetShortBadge = `Reset 1 Jan ${quota.year + 1}`;
-  const resetAutoSubtext = `Reset otomatis 1 Jan ${quota.year + 1}`;
 
   const surfaceCard = isDark
     ? 'bg-slate-900/65 backdrop-blur-md border border-slate-700/50 text-slate-100 shadow-lg'
@@ -122,134 +127,121 @@ export const LeaveQuotaSummaryWidget: React.FC<LeaveQuotaSummaryWidgetProps> = (
         </div>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 md:gap-3 items-stretch">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3 items-stretch">
         {/* 1. Sisa Cuti Tahunan */}
         <div
           data-testid="quota-card-annual-leave"
-          className={`h-full p-3.5 rounded-xl border flex flex-col justify-between min-w-0 ${
+          className={`h-full p-3 sm:p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${
             isDark
-              ? 'bg-slate-950/70 border-slate-800'
-              : 'bg-sky-50/60 border-sky-200/70'
+              ? 'bg-slate-950/75 border-slate-800'
+              : 'bg-sky-50/70 border-sky-200/80'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+            <span className={`text-xs font-semibold truncate ${mutedText}`}>
               Sisa Cuti Tahunan
             </span>
             {quota.annualPendingDays > 0 ? (
-              <span className="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-amber-500/20 text-amber-400 shrink-0">
-                {quota.annualPendingDays} hr Pending
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 shrink-0">
+                {quota.annualPendingDays} hr
               </span>
             ) : (
-              <Calendar className="w-3.5 h-3.5 text-[#00B4D8] shrink-0" />
+              <Calendar className="w-4 h-4 text-[#00B4D8] shrink-0" />
             )}
           </div>
-          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-[#00B4D8] mt-1.5 leading-tight">
-            {quota.annualRemainingDays} / {quota.annualQuotaTotal} Hari
-          </p>
-          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate ${mutedText}`}>
-            {resetAutoSubtext}
+          <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums text-[#00B4D8] mt-2 sm:mt-3 leading-tight">
+            {quota.annualRemainingDays} / {quota.annualQuotaTotal}{' '}
+            <span className="text-xs font-sans font-semibold opacity-80">Hari</span>
           </p>
         </div>
 
-        {/* 2. Jatah Sakit */}
+        {/* 2. Izin Sakit */}
         <div
           data-testid="quota-card-sick-leave"
-          className={`h-full p-3.5 rounded-xl border flex flex-col justify-between min-w-0 ${
+          className={`h-full p-3 sm:p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${
             isDark
-              ? 'bg-slate-950/70 border-slate-800'
-              : 'bg-emerald-50/60 border-emerald-200/70'
+              ? 'bg-slate-950/75 border-slate-800'
+              : 'bg-emerald-50/70 border-emerald-200/80'
           }`}
         >
           <div className="flex items-center justify-between gap-2">
-            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
-              Jatah Sakit
+            <span className={`text-xs font-semibold truncate ${mutedText}`}>
+              Izin Sakit
             </span>
-            <Stethoscope className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <Stethoscope className="w-4 h-4 text-emerald-400 shrink-0" />
           </div>
-          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-emerald-400 mt-1.5 leading-tight">
-            {quota.sickWithoutLetterRemainingDays} / {quota.sickWithoutLetterTotal} Hari
-          </p>
-          <p
-            title="Tanpa surat dokter (Unlimited dgn surat dokter)"
-            className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate ${mutedText}`}
-          >
-            Tanpa surat dokter (Unlimited dgn surat dokter)
+          <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums text-emerald-400 mt-2 sm:mt-3 leading-tight">
+            {quota.sickWithoutLetterRemainingDays} / {quota.sickWithoutLetterTotal}{' '}
+            <span className="text-xs font-sans font-semibold opacity-80">Hari</span>
           </p>
         </div>
 
-        {/* 3. Izin Urgent / Khusus (Active Payroll Cycle Usage) */}
+        {/* 3. Izin Urgent / Khusus */}
         <button
           type="button"
           data-testid="quota-card-urgent-leave"
           onClick={() => onOpenRequestModal('URGENT_LEAVE')}
-          className={`h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+          className={`h-full p-3 sm:p-4 md:p-5 rounded-3xl border text-left flex flex-col justify-between min-w-0 liquid-card-hover cursor-pointer ${
             isDark
-              ? 'bg-slate-950/70 border-slate-800 hover:border-purple-500/50'
-              : 'bg-purple-50/50 border-purple-200/70 hover:border-purple-400'
+              ? 'bg-slate-950/75 border-slate-800 hover:border-purple-500/50'
+              : 'bg-purple-50/60 border-purple-200/80 hover:border-purple-400'
           }`}
         >
           <div className="flex items-center justify-between gap-2 w-full">
-            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+            <span className={`text-xs font-semibold truncate ${mutedText}`}>
               Izin Urgent / Khusus
             </span>
-            <AlertCircle className="w-3.5 h-3.5 text-purple-400 shrink-0" />
+            <AlertCircle className="w-4 h-4 text-purple-400 shrink-0" />
           </div>
-          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-purple-400 mt-1.5 leading-tight">
-            {periodUsage.urgentDays} Hari
-          </p>
-          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
-            Periode ini · Non-potong cuti
+          <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums text-purple-400 mt-2 sm:mt-3 leading-tight">
+            {periodUsage.urgentDays}{' '}
+            <span className="text-xs font-sans font-semibold opacity-80">Hari</span>
           </p>
         </button>
 
-        {/* 4. Izin Datang Telat (Active Payroll Cycle Usage) */}
+        {/* 4. Izin Datang Telat */}
         <button
           type="button"
           data-testid="quota-card-late-excuse"
           onClick={() => onOpenRequestModal('LATE')}
-          className={`h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+          className={`h-full p-3 sm:p-4 md:p-5 rounded-3xl border text-left flex flex-col justify-between min-w-0 liquid-card-hover cursor-pointer ${
             isDark
-              ? 'bg-slate-950/70 border-slate-800 hover:border-amber-500/50'
-              : 'bg-amber-50/50 border-amber-200/70 hover:border-amber-400'
+              ? 'bg-slate-950/75 border-slate-800 hover:border-amber-500/50'
+              : 'bg-amber-50/60 border-amber-200/80 hover:border-amber-400'
           }`}
         >
           <div className="flex items-center justify-between gap-2 w-full">
-            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+            <span className={`text-xs font-semibold truncate ${mutedText}`}>
               Izin Datang Telat
             </span>
-            <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <Clock className="w-4 h-4 text-amber-400 shrink-0" />
           </div>
-          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-amber-400 mt-1.5 leading-tight">
-            {periodUsage.lateCount} Kali
-          </p>
-          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
-            Periode ini · Wajib bukti WA
+          <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums text-amber-400 mt-2 sm:mt-3 leading-tight">
+            {periodUsage.lateCount}{' '}
+            <span className="text-xs font-sans font-semibold opacity-80">Kali</span>
           </p>
         </button>
 
-        {/* 5. Tukar Off / Event (Active Payroll Cycle Usage) */}
+        {/* 5. Tukar Off / Event */}
         <button
           type="button"
           data-testid="quota-card-swap-off"
           onClick={() => onOpenRequestModal('SWAP_OFF')}
-          className={`col-span-2 sm:col-span-1 h-full p-3.5 rounded-xl border text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer ${
+          className={`col-span-2 sm:col-span-1 h-full p-3 sm:p-4 md:p-5 rounded-3xl border text-left flex flex-col justify-between min-w-0 liquid-card-hover cursor-pointer ${
             isDark
-              ? 'bg-slate-950/70 border-slate-800 hover:border-teal-500/50'
-              : 'bg-teal-50/50 border-teal-200/70 hover:border-teal-400'
+              ? 'bg-slate-950/75 border-slate-800 hover:border-teal-500/50'
+              : 'bg-teal-50/60 border-teal-200/80 hover:border-teal-400'
           }`}
         >
           <div className="flex items-center justify-between gap-2 w-full">
-            <span className={`text-[11px] font-semibold truncate ${mutedText}`}>
+            <span className={`text-xs font-semibold truncate ${mutedText}`}>
               Tukar Off (Event)
             </span>
-            <RefreshCw className="w-3.5 h-3.5 text-teal-400 shrink-0" />
+            <RefreshCw className="w-4 h-4 text-teal-400 shrink-0" />
           </div>
-          <p className="text-lg md:text-xl font-bold font-mono tabular-nums text-teal-400 mt-1.5 leading-tight">
-            {periodUsage.swapOffDays} Hari
-          </p>
-          <p className={`text-[10px] md:text-[11px] mt-1.5 leading-snug truncate w-full ${mutedText}`}>
-            Periode ini · Non-potong cuti
+          <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums text-teal-400 mt-2 sm:mt-3 leading-tight">
+            {periodUsage.swapOffDays}{' '}
+            <span className="text-xs font-sans font-semibold opacity-80">Hari</span>
           </p>
         </button>
       </div>
@@ -264,6 +256,7 @@ interface LeaveRequestModalProps {
   currentUser: StaffMemberRecord;
   leaves: LeaveRecordItem[];
   onSubmitRequest: (payload: LeaveSubmissionPayload) => Promise<void>;
+  onUploadSickDoctorNote?: (leaveId: string, file: File) => Promise<void>;
   isDark: boolean;
 }
 
@@ -274,8 +267,12 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
   currentUser,
   leaves,
   onSubmitRequest,
+  onUploadSickDoctorNote,
   isDark,
 }) => {
+  const [uploadingSickDocId, setUploadingSickDocId] = useState<string | null>(
+    null
+  );
   const todayStr = useMemo(() => toJakartaDateKey(new Date()), []);
   const [requestType, setRequestType] =
     useState<LeaveRequestTypeCode>(initialType);
@@ -700,6 +697,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                       }}
                       className={`${responsiveInputBase} font-mono ${inputCls}`}
                     />
+                    {startDate && (
+                      <p className="text-[10px] font-medium text-[#00B4D8] mt-1">
+                        {formatIndonesianDateWithDay(startDate, 'full')}
+                      </p>
+                    )}
                   </div>
                   <div className="min-w-0 overflow-hidden">
                     <label className="block text-xs font-medium mb-1">
@@ -743,6 +745,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     onChange={(e) => setWorkedDate(e.target.value)}
                     className={`${responsiveInputBase} font-mono ${inputCls}`}
                   />
+                  {workedDate && (
+                    <p className="text-[10px] font-medium text-teal-400 mt-1">
+                      {formatIndonesianDateWithDay(workedDate, 'full')}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
@@ -766,6 +773,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     }}
                     className={`${responsiveInputBase} font-mono ${inputCls}`}
                   />
+                  {startDate && (
+                    <p className="text-[10px] font-medium text-[#00B4D8] mt-1">
+                      {formatIndonesianDateWithDay(startDate, 'full')}
+                    </p>
+                  )}
                 </div>
                 <div className="min-w-0 overflow-hidden">
                   <div className="flex items-center justify-between gap-1 mb-1">
@@ -784,6 +796,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                     onChange={(e) => setEndDate(e.target.value)}
                     className={`${responsiveInputBase} font-mono ${inputCls}`}
                   />
+                  {endDate && (
+                    <p className="text-[10px] font-medium text-[#00B4D8] mt-1">
+                      {formatIndonesianDateWithDay(endDate, 'full')}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
@@ -927,11 +944,11 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                           </span>
                           <span className="font-mono text-[11px] text-[#00B4D8] break-all">
                             {req.requestType === 'SWAP_OFF' && req.workedDate
-                              ? `Event: ${req.workedDate} → Libur: `
+                              ? `Event: ${formatIndonesianDateWithDay(req.workedDate, 'short')} → Libur: `
                               : ''}
-                            {req.startDate}
+                            {formatIndonesianDateWithDay(req.startDate, 'short')}
                             {req.endDate && req.endDate !== req.startDate
-                              ? ` s/d ${req.endDate}`
+                              ? ` s/d ${formatIndonesianDateWithDay(req.endDate, 'short')}`
                               : ''}
                             {req.estimatedArrivalTime
                               ? ` · Est. ${req.estimatedArrivalTime} WIB`
@@ -966,7 +983,56 @@ export const LeaveRequestModal: React.FC<LeaveRequestModalProps> = ({
                           </p>
                         )}
                       </div>
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        {(req.requestType === 'SICK' ||
+                          req.leaveType === 'Izin Sakit') && (
+                          <>
+                            <span
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
+                                req.isDoctorNoteVerified
+                                  ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                                  : req.attachmentUrl
+                                  ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+                                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+                              }`}
+                            >
+                              {req.isDoctorNoteVerified
+                                ? 'Surat Dokter Terverifikasi'
+                                : req.attachmentUrl
+                                ? 'Menunggu Verifikasi Dokter'
+                                : 'Tanpa Surat Dokter'}
+                            </span>
+                            {!req.isDoctorNoteVerified && onUploadSickDoctorNote && (
+                              <label className="px-2 py-1 rounded text-[10px] font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1 cursor-pointer">
+                                <UploadCloud className="w-3 h-3" />
+                                <span>
+                                  {uploadingSickDocId === req.id
+                                    ? 'Mengunggah...'
+                                    : req.attachmentUrl
+                                    ? 'Ganti Surat Dokter'
+                                    : 'Upload Surat Dokter'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/*,.pdf"
+                                  disabled={uploadingSickDocId === req.id}
+                                  onChange={(ev) => {
+                                    ev.preventDefault();
+                                    ev.stopPropagation();
+                                    const f = ev.target.files?.[0];
+                                    ev.target.value = '';
+                                    if (!f) return;
+                                    setUploadingSickDocId(req.id);
+                                    void onUploadSickDoctorNote(req.id, f).finally(() =>
+                                      setUploadingSickDocId(null)
+                                    );
+                                  }}
+                                  className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
+                                />
+                              </label>
+                            )}
+                          </>
+                        )}
                         {req.attachmentUrl && (
                           <a
                             href={req.attachmentUrl}
@@ -1059,6 +1125,8 @@ interface LeaveApprovalPanelProps {
     decision: 'approved' | 'rejected',
     reviewNote?: string
   ) => Promise<void>;
+  onDeleteLeaveRequest?: (leaveId: string) => Promise<void>;
+  onVerifySickDoctorNote?: (leaveId: string) => Promise<void>;
   isDark: boolean;
 }
 
@@ -1068,13 +1136,21 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
   leaves,
   onReviewLeaveRequest,
   onSupervisorReviewLeaveRequest,
+  onDeleteLeaveRequest,
+  onVerifySickDoctorNote,
   isDark,
 }) => {
+  const [isPanelExpanded, setIsPanelExpanded] = useState<boolean>(false);
+  const [verifyingSickDocId, setVerifyingSickDocId] = useState<string | null>(
+    null
+  );
   const canApproveFinalExec = canApproveLeave(currentUser);
   const approverTier = getLeaveApproverRole(currentUser);
+  const isHrdViewer = isHrdReadOnlyViewer(currentUser);
+  const canDeleteLeave = canDeleteLeaveRequest(currentUser);
   const [statusFilter, setStatusFilter] = useState<
     'PENDING' | 'APPROVED' | 'REJECTED' | 'ALL'
-  >('PENDING');
+  >(() => (isHrdViewer ? 'ALL' : 'PENDING'));
   const [noteByRequestId, setNoteByRequestId] = useState<Record<string, string>>(
     {}
   );
@@ -1082,6 +1158,9 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
   const [previewAttachmentUrl, setPreviewAttachmentUrl] = useState<
     string | null
   >(null);
+  const [confirmDeleteLeave, setConfirmDeleteLeave] =
+    useState<LeaveRecordItem | null>(null);
+  const [isDeletingLeave, setIsDeletingLeave] = useState<boolean>(false);
 
   const normalizedRequests = leaves.map((lv) => {
     const st: LeaveRequestApprovalStatus =
@@ -1091,12 +1170,15 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
         : lv.status === 'Pending'
         ? 'PENDING'
         : 'APPROVED');
-    const isSupPending = canUserApproveLeaveAsSupervisor(
-      currentUser,
-      { ...lv, approvalStatus: st },
-      staffList
-    );
+    const isSupPending =
+      !isHrdViewer &&
+      canUserApproveLeaveAsSupervisor(
+        currentUser,
+        { ...lv, approvalStatus: st },
+        staffList
+      );
     const isExecReady =
+      !isHrdViewer &&
       canApproveFinalExec &&
       isLeaveReadyForFinalExecApproval({ ...lv, approvalStatus: st });
     return {
@@ -1111,23 +1193,36 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
     (r) => r.isSupPendingForViewer
   );
 
-  if (!canApproveFinalExec && !hasSupervisorQueue) return null;
+  if (
+    !canApproveFinalExec &&
+    !hasSupervisorQueue &&
+    !isHrdViewer &&
+    !canDeleteLeave
+  ) {
+    return null;
+  }
 
   const pendingRequestsForViewer = normalizedRequests.filter((r) => {
     if (r.resolvedStatus !== 'PENDING') return false;
     if (canApproveFinalExec) {
       return r.isExecReadyForViewer || r.isSupPendingForViewer;
     }
-    return r.isSupPendingForViewer;
+    if (hasSupervisorQueue) {
+      return r.isSupPendingForViewer;
+    }
+    return false;
   });
 
   const pendingCount = pendingRequestsForViewer.length;
 
   const filteredRequests = normalizedRequests.filter((r) => {
     if (statusFilter === 'PENDING') {
+      if (isHrdViewer || (canDeleteLeave && !canApproveFinalExec && !hasSupervisorQueue)) {
+        return r.resolvedStatus === 'PENDING';
+      }
       return pendingRequestsForViewer.some((p) => p.id === r.id);
     }
-    if (!canApproveFinalExec && !r.isSupPendingForViewer) {
+    if (!canApproveFinalExec && !isHrdViewer && !canDeleteLeave && !r.isSupPendingForViewer) {
       // Non-exec supervisors only see requests of their direct reports
       const applicant = staffList.find(
         (s) =>
@@ -1145,6 +1240,11 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
     return statusFilter === 'ALL' ? true : r.resolvedStatus === statusFilter;
   });
 
+  const currentMonthKey = toJakartaDateKey(new Date()).slice(0, 7);
+  const currentMonthTeamLeaves = normalizedRequests.filter(
+    (r) => (r.startDate || '').slice(0, 7) === currentMonthKey
+  );
+
   const surfaceCard = isDark
     ? 'bg-slate-900/70 backdrop-blur-md border border-amber-500/35 text-slate-100 shadow-xl'
     : 'bg-white/90 backdrop-blur-md border border-amber-300 text-slate-900 shadow-lg';
@@ -1155,6 +1255,7 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
     decision: 'APPROVED' | 'REJECTED',
     isSupervisorStage: boolean
   ) => {
+    if (isHrdViewer) return;
     setProcessingId(reqId);
     try {
       const note = (noteByRequestId[reqId] || '').trim() || undefined;
@@ -1172,41 +1273,76 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
     }
   };
 
+  const handleConfirmDeleteLeave = async () => {
+    if (!confirmDeleteLeave || !onDeleteLeaveRequest || !canDeleteLeave) return;
+    setIsDeletingLeave(true);
+    try {
+      await onDeleteLeaveRequest(confirmDeleteLeave.id);
+      setConfirmDeleteLeave(null);
+    } finally {
+      setIsDeletingLeave(false);
+    }
+  };
+
   return (
     <section
       data-testid="rio-hilda-leave-approval-panel"
-      className={`p-4 sm:p-6 rounded-2xl ${surfaceCard} space-y-4`}
+      className={`rounded-3xl ${surfaceCard} overflow-hidden liquid-spring`}
     >
-      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 border-b border-slate-700/40 pb-3">
-        <div>
+      <button
+        type="button"
+        onClick={() => setIsPanelExpanded((prev) => !prev)}
+        data-testid="leave-approval-accordion-toggle"
+        className="w-full px-4 sm:px-6 py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-800/15 liquid-spring cursor-pointer"
+      >
+        <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="px-2.5 py-0.5 rounded-md text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-amber-500/20 text-amber-400 border border-amber-500/30 inline-flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>
-                {canApproveFinalExec
+                {isHrdViewer
+                  ? 'MONITORING HRD (READ-ONLY) · REKAP IZIN & CUTI'
+                  : canApproveFinalExec
                   ? `APPROVAL PAK RIO / IBU HILDA · ${
                       approverTier === 'RIO'
-                        ? 'PAK RIO (OPERATIONAL)'
-                        : 'IBU HILDA (EXECUTIVE)'
+                        ? 'PAK RIO'
+                        : 'IBU HILDA'
                     }`
-                  : `APPROVAL SUPERVISOR · ${currentUser.name.toUpperCase()}`}
+                  : hasSupervisorQueue
+                  ? `APPROVAL SUPERVISOR · ${currentUser.name.toUpperCase()}`
+                  : `MANAJEMEN IZIN & CUTI`}
               </span>
             </span>
-            {pendingCount > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500 text-white">
-                {pendingCount} Menunggu Review
-              </span>
-            )}
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-rose-500/20 text-rose-400 border border-rose-500/30">
+              Pending ({pendingCount})
+            </span>
+            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+              Total Bulan Ini ({currentMonthTeamLeaves.length})
+            </span>
           </div>
-          <h2 className="text-base sm:text-lg font-bold font-display mt-1">
-            Panel Approval Pengajuan Cuti, Sakit, Izin Urgent, Telat &amp; Tukar Off
+          <h2 className="text-sm sm:text-base font-bold font-display mt-1 truncate">
+            Panel Approval &amp; Laporan Pengajuan Cuti, Sakit, Izin &amp; Tukar Off
           </h2>
-          <p className={`text-xs ${mutedText}`}>
-            Approval Pak Rio / Ibu Hilda (Single-Approval: cukup diproses salah satu untuk menyelesaikan status APPROVED / REJECTED).
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <ChevronDown
+          className={`w-5 h-5 text-[#00B4D8] shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            isPanelExpanded ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      <div
+        className="liquid-accordion-grid"
+        data-open={isPanelExpanded ? 'true' : 'false'}
+      >
+        <div className="liquid-accordion-inner">
+          <div className="px-4 sm:px-6 pb-5 pt-2 border-t border-slate-700/40 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className={`text-xs ${mutedText}`}>
+              Approval 1-tahap sesuai jalur Supervisor / Executive. Klik salah satu filter di bawah untuk meninjau.
+            </p>
+            <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
               { key: 'PENDING', label: `Pending (${pendingCount})` },
@@ -1397,66 +1533,296 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
                   )}
                 </div>
 
-                {/* Approve / Reject Controls */}
-                <div className="pt-2.5 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center gap-2">
-                  <input
-                    type="text"
-                    value={noteByRequestId[req.id] ?? req.reviewNote ?? ''}
-                    onChange={(e) =>
-                      setNoteByRequestId((prev) => ({
-                        ...prev,
-                        [req.id]: e.target.value,
-                      }))
-                    }
-                    placeholder="Catatan review / alasan reject (opsional)..."
-                    className={`flex-1 px-3 py-1.5 rounded-lg text-xs border ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-700 text-white'
-                        : 'bg-white border-slate-300 text-slate-900'
-                    }`}
-                  />
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      disabled={processingId === req.id}
-                      data-testid={`approve-leave-btn-${req.id}`}
-                      onClick={() =>
-                        handleDecision(
-                          req.id,
-                          'APPROVED',
-                          Boolean(req.isSupPendingForViewer && !req.isExecReadyForViewer)
-                        )
-                      }
-                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      <span>
-                        {req.isSupPendingForViewer && !req.isExecReadyForViewer
-                          ? 'Approve (Supervisor)'
-                          : 'Approve'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
-                      disabled={processingId === req.id}
-                      data-testid={`reject-leave-btn-${req.id}`}
-                      onClick={() =>
-                        handleDecision(
-                          req.id,
-                          'REJECTED',
-                          Boolean(req.isSupPendingForViewer && !req.isExecReadyForViewer)
-                        )
-                      }
-                      className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <XCircle className="w-3.5 h-3.5" />
-                      <span>Reject</span>
-                    </button>
+                {/* Approve / Reject Controls (Hidden for Read-Only HRD) & Exclusive Delete (Nugi / Pak Rio Only) */}
+                {((!isHrdViewer &&
+                  req.resolvedStatus === 'PENDING' &&
+                  (req.isSupPendingForViewer || req.isExecReadyForViewer)) ||
+                  (canDeleteLeave && onDeleteLeaveRequest)) && (
+                  <div className="pt-2.5 border-t border-slate-800/60 flex flex-col sm:flex-row sm:items-center gap-2">
+                    {!isHrdViewer &&
+                      req.resolvedStatus === 'PENDING' &&
+                      (req.isSupPendingForViewer || req.isExecReadyForViewer) && (
+                        <>
+                          <input
+                            type="text"
+                            value={noteByRequestId[req.id] ?? req.reviewNote ?? ''}
+                            onChange={(e) =>
+                              setNoteByRequestId((prev) => ({
+                                ...prev,
+                                [req.id]: e.target.value,
+                              }))
+                            }
+                            placeholder="Catatan review / alasan reject (opsional)..."
+                            className={`flex-1 px-3 py-1.5 rounded-lg text-xs border ${
+                              isDark
+                                ? 'bg-slate-900 border-slate-700 text-white'
+                                : 'bg-white border-slate-300 text-slate-900'
+                            }`}
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={processingId === req.id}
+                              data-testid={`approve-leave-btn-${req.id}`}
+                              onClick={() =>
+                                handleDecision(
+                                  req.id,
+                                  'APPROVED',
+                                  Boolean(
+                                    req.isSupPendingForViewer &&
+                                      !req.isExecReadyForViewer
+                                  )
+                                )
+                              }
+                              className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>
+                                {req.isSupPendingForViewer &&
+                                !req.isExecReadyForViewer
+                                  ? 'Approve (Final Supervisor)'
+                                  : 'Approve'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={processingId === req.id}
+                              data-testid={`reject-leave-btn-${req.id}`}
+                              onClick={() =>
+                                handleDecision(
+                                  req.id,
+                                  'REJECTED',
+                                  Boolean(
+                                    req.isSupPendingForViewer &&
+                                      !req.isExecReadyForViewer
+                                  )
+                                )
+                              }
+                              className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <XCircle className="w-3.5 h-3.5" />
+                              <span>Reject</span>
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                    {canVerifySickDoctorNote(currentUser, req, staffList) &&
+                      onVerifySickDoctorNote && (
+                        <button
+                          type="button"
+                          disabled={verifyingSickDocId === req.id}
+                          data-testid={`verify-sick-doc-btn-${req.id}`}
+                          onClick={() => {
+                            setVerifyingSickDocId(req.id);
+                            void onVerifySickDoctorNote(req.id).finally(() =>
+                              setVerifyingSickDocId(null)
+                            );
+                          }}
+                          className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <Stethoscope className="w-3.5 h-3.5" />
+                          <span>
+                            {verifyingSickDocId === req.id
+                              ? 'Memverifikasi...'
+                              : 'Verifikasi Surat Dokter'}
+                          </span>
+                        </button>
+                      )}
+
+                    {canDeleteLeave && onDeleteLeaveRequest && (
+                      <button
+                        type="button"
+                        data-testid={`delete-leave-btn-${req.id}`}
+                        onClick={() => setConfirmDeleteLeave(req)}
+                        className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-500/15 text-rose-400 border border-rose-500/35 hover:bg-rose-500/25 inline-flex items-center gap-1.5 cursor-pointer sm:ml-auto"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Batalkan / Hapus</span>
+                      </button>
+                    )}
                   </div>
-                </div>
+                )}
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Laporan Izin & Cuti Tim Bulan Ini (Untuk Executive, HRD Read-Only, & Nugi) */}
+      {(canApproveFinalExec || isHrdViewer || canDeleteLeave) && (
+        <div
+          data-testid="monthly-team-leave-report"
+          className={`p-3.5 rounded-xl border space-y-2.5 ${
+            isDark
+              ? 'bg-slate-950/60 border-slate-800'
+              : 'bg-slate-50 border-slate-200'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs sm:text-sm font-bold text-[#00B4D8]">
+                Laporan Izin &amp; Cuti Tim Bulan Ini ({currentMonthKey})
+              </h3>
+              <p className={`text-[11px] ${mutedText}`}>
+                Monitoring seluruh pengajuan izin, sakit, cuti &amp; tukar off tiap tim (1-tahap approval supervisor / executive).
+              </p>
+            </div>
+            <span className="px-2.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+              {currentMonthTeamLeaves.length} Pengajuan
+            </span>
+          </div>
+
+          {currentMonthTeamLeaves.length === 0 ? (
+            <p className={`text-xs py-2 ${mutedText}`}>
+              Belum ada pengajuan izin/cuti tim pada bulan {currentMonthKey}.
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs text-left">
+                <thead className={isDark ? 'text-slate-400' : 'text-slate-600'}>
+                  <tr className="border-b border-slate-800/50">
+                    <th className="py-2 px-2">Karyawan</th>
+                    <th className="py-2 px-2">Divisi / Supervisor</th>
+                    <th className="py-2 px-2">Jenis</th>
+                    <th className="py-2 px-2">Tanggal</th>
+                    <th className="py-2 px-2">Status</th>
+                    {canDeleteLeave && <th className="py-2 px-2 text-right">Aksi</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/40">
+                  {currentMonthTeamLeaves.map((lv) => {
+                    const stInfo = getLeaveStageBadgeInfo(lv);
+                    const matchedMember = staffList.find(
+                      (s) =>
+                        s.staffId === lv.staffId ||
+                        (lv.staffEmail &&
+                          s.email.toLowerCase() === lv.staffEmail.toLowerCase())
+                    );
+                    const supDisplay =
+                      lv.supervisorApprovedBy ||
+                      matchedMember?.supervisor ||
+                      lv.divisionLabel ||
+                      '-';
+                    return (
+                      <tr key={`monthly_${lv.id}`}>
+                        <td className="py-2 px-2 font-semibold">{lv.staffName}</td>
+                        <td className="py-2 px-2 text-[11px] opacity-85">
+                          {supDisplay}
+                        </td>
+                        <td className="py-2 px-2">
+                          {formatLeaveBadgeTitle(
+                            lv.requestType || 'ANNUAL_LEAVE',
+                            lv.hasDoctorNote
+                          )}
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px] whitespace-nowrap">
+                          {lv.startDate}
+                          {lv.endDate && lv.endDate !== lv.startDate
+                            ? ` s/d ${lv.endDate}`
+                            : ''}
+                        </td>
+                        <td className="py-2 px-2">
+                          <span
+                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                              stInfo.tone === 'approved'
+                                ? 'bg-emerald-500/20 text-emerald-400'
+                                : stInfo.tone === 'rejected'
+                                ? 'bg-rose-500/20 text-rose-400'
+                                : stInfo.tone === 'pending_sup'
+                                ? 'bg-purple-500/20 text-purple-300'
+                                : 'bg-amber-500/20 text-amber-400'
+                            }`}
+                          >
+                            {stInfo.label}
+                          </span>
+                        </td>
+                        {canDeleteLeave && (
+                          <td className="py-2 px-2 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteLeave(lv)}
+                              className="px-2 py-1 rounded text-[10px] font-semibold bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                            >
+                              Hapus
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Confirmation Modal for Deleting / Cancelling Leave Request (Exclusive: Nugi & Pak Rio) */}
+      {confirmDeleteLeave && canDeleteLeave && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="confirm-delete-leave-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+        >
+          <div
+            className={`w-full max-w-md rounded-2xl border p-5 space-y-4 shadow-2xl ${
+              isDark
+                ? 'bg-slate-900 border-rose-500/40 text-slate-100'
+                : 'bg-white border-rose-300 text-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-400">
+                  Konfirmasi Pembatalan / Hapus
+                </span>
+                <h3 className="text-base font-bold font-display">
+                  Hapus Pengajuan Izin / Cuti?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteLeave(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              Anda akan menghapus pengajuan <strong>{confirmDeleteLeave.leaveType}</strong> milik{' '}
+              <strong>{confirmDeleteLeave.staffName}</strong> tanggal{' '}
+              <strong className="font-mono">{confirmDeleteLeave.startDate}</strong>
+              {confirmDeleteLeave.endDate &&
+              confirmDeleteLeave.endDate !== confirmDeleteLeave.startDate
+                ? ` s/d ${confirmDeleteLeave.endDate}`
+                : ''}
+              .
+              {(confirmDeleteLeave.requestType === 'ANNUAL_LEAVE' ||
+                confirmDeleteLeave.requestType === 'URGENT_LEAVE') &&
+                ' Kuota Cuti Tahunan yang terpotong akan otomatis dikembalikan.'}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isDeletingLeave}
+                onClick={() => setConfirmDeleteLeave(null)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingLeave}
+                data-testid="confirm-delete-leave-submit-btn"
+                onClick={() => void handleConfirmDeleteLeave()}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 disabled:opacity-50 cursor-pointer"
+              >
+                {isDeletingLeave ? 'Menghapus...' : 'Ya, Hapus Pengajuan'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1503,6 +1869,9 @@ export const LeaveApprovalPanel: React.FC<LeaveApprovalPanelProps> = ({
           </div>
         </div>
       )}
+          </div>
+        </div>
+      </div>
     </section>
   );
 };

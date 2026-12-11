@@ -13,8 +13,6 @@ import {
   AttendanceRecord,
   LeaveRecordItem,
   LEGAL_COMPANY_ENTITY_NAME,
-  formatIDR,
-  OVERTIME_RATE_PER_HOUR,
   OVERTIME_RULE_LABEL,
   calculateRegularWorkingHours,
   recalculateAttendanceRecordMetrics,

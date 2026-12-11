@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Camera,
   Upload,
@@ -20,13 +20,17 @@ import {
   Eye,
   Wallet,
   History,
+  ChevronDown,
 } from 'lucide-react';
 import {
   StaffMemberRecord,
   EventBudgetRecord,
   PettyCashRecord,
+  PettyCashTopUpEntry,
   formatIDR,
   toJakartaDateKey,
+  formatIndonesianDateWithDay,
+  formatThousandsWithDots,
 } from '../utils/futariLogic';
 import {
   PETTY_CASH_CATEGORIES,
@@ -82,6 +86,13 @@ interface PettyCashTabProps {
   onOpenCreateEventModal: () => void;
   onMarkEventCompleted: () => Promise<void> | void;
   onTopUpEventBudget: (input: { amountToAdd: number; note: string }) => Promise<void>;
+  onEditTopUpEntry?: (input: {
+    topUpId: string;
+    amount: number;
+    date: string;
+    note: string;
+  }) => Promise<void>;
+  onDeleteTopUpEntry?: (topUpId: string) => Promise<void>;
   onDownloadExcel: () => Promise<void> | void;
   onDownloadPdf: () => Promise<void> | void;
   onSubmitExpense: (input: SubmitPettyCashExpenseInput) => Promise<void>;
@@ -109,6 +120,8 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   onOpenCreateEventModal,
   onMarkEventCompleted,
   onTopUpEventBudget,
+  onEditTopUpEntry,
+  onDeleteTopUpEntry,
   onDownloadExcel,
   onDownloadPdf,
   onSubmitExpense,
@@ -173,30 +186,122 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
   const [topUpAmountInput, setTopUpAmountInput] = useState<string>('');
   const [topUpNoteInput, setTopUpNoteInput] = useState<string>('');
   const [topUpError, setTopUpError] = useState<string>('');
+  const [topUpSuccessMsg, setTopUpSuccessMsg] = useState<string>('');
   const [showTopUpHistory, setShowTopUpHistory] = useState<boolean>(false);
 
-  // In-App Camera Modal Fallback (for mobile/PWA browsers that block capture="environment")
-  const [isInAppCameraOpen, setIsInAppCameraOpen] = useState<boolean>(false);
-  const [inAppCameraError, setInAppCameraError] = useState<string>('');
-  const [isCameraStarting, setIsCameraStarting] = useState<boolean>(false);
-  const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
+  // Edit Top-Up History Modal State
+  const [editingTopUpEntry, setEditingTopUpEntry] =
+    useState<PettyCashTopUpEntry | null>(null);
+  const [editTopUpAmount, setEditTopUpAmount] = useState<string>('');
+  const [editTopUpDate, setEditTopUpDate] = useState<string>('');
+  const [editTopUpNote, setEditTopUpNote] = useState<string>('');
+  const [editTopUpError, setEditTopUpError] = useState<string>('');
+  const [isSavingTopUpEdit, setIsSavingTopUpEdit] = useState<boolean>(false);
 
-  const stopInAppCameraStream = () => {
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach((track) => track.stop());
-      cameraStreamRef.current = null;
+  const canManageTopUpEntry = (entry: PettyCashTopUpEntry): boolean => {
+    const uEmail = (currentUser.email || '').trim().toLowerCase();
+    if (
+      uEmail === 'nuginugroho2005@gmail.com' ||
+      uEmail === 'rio.futari@gmail.com'
+    ) {
+      return true;
     }
-    if (cameraVideoRef.current) {
-      cameraVideoRef.current.srcObject = null;
+    const eventCreator = (activeEvent.created_by || '').trim().toLowerCase();
+    if (uEmail && eventCreator && uEmail === eventCreator) {
+      return true;
+    }
+    const entryEmail = (entry.addedByEmail || entry.added_by || '')
+      .trim()
+      .toLowerCase();
+    return Boolean(uEmail && entryEmail && uEmail === entryEmail);
+  };
+
+  const isAuthorizedForActiveEvent = (() => {
+    const uEmail = (currentUser.email || '').trim().toLowerCase();
+    if (!uEmail) return false;
+    if ((activeEvent.created_by || '').trim().toLowerCase() === uEmail) {
+      return true;
+    }
+    if (
+      Array.isArray(activeEvent.authorized_personnel) &&
+      activeEvent.authorized_personnel.some(
+        (em) => (em || '').trim().toLowerCase() === uEmail
+      )
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(activeEvent.involvedPersonnelIds) &&
+      activeEvent.involvedPersonnelIds.includes(currentUser.staffId)
+    ) {
+      return true;
+    }
+    if (
+      Array.isArray(activeEvent.involvedStaffIds) &&
+      activeEvent.involvedStaffIds.includes(currentUser.staffId)
+    ) {
+      return true;
+    }
+    return false;
+  })();
+
+  const handleOpenEditTopUpModal = (entry: PettyCashTopUpEntry) => {
+    setEditingTopUpEntry(entry);
+    setEditTopUpAmount(formatThousandsWithDots(String(entry.amount || 0)));
+    setEditTopUpDate(
+      (entry.created_at || entry.addedAt || '').slice(0, 10) ||
+        toJakartaDateKey(new Date())
+    );
+    setEditTopUpNote(entry.note || '');
+    setEditTopUpError('');
+  };
+
+  const handleSaveEditedTopUp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTopUpEntry || !onEditTopUpEntry) return;
+    setEditTopUpError('');
+    const parsedAmt = parseIdrCurrencyAmount(editTopUpAmount);
+    if (parsedAmt <= 0) {
+      setEditTopUpError('Nominal tambahan budget harus lebih besar dari Rp 0.');
+      return;
+    }
+    setIsSavingTopUpEdit(true);
+    try {
+      await onEditTopUpEntry({
+        topUpId: editingTopUpEntry.id,
+        amount: parsedAmt,
+        date: editTopUpDate,
+        note: editTopUpNote.trim(),
+      });
+      setTopUpSuccessMsg(
+        `Riwayat tambah budget diperbarui menjadi ${formatIDR(parsedAmt)}.`
+      );
+      setEditingTopUpEntry(null);
+    } catch (err: any) {
+      setEditTopUpError(err?.message || 'Gagal memperbarui riwayat budget.');
+    } finally {
+      setIsSavingTopUpEdit(false);
     }
   };
 
-  useEffect(() => {
-    return () => {
-      stopInAppCameraStream();
-    };
-  }, []);
+  const handleConfirmDeleteTopUp = async (entry: PettyCashTopUpEntry) => {
+    if (!onDeleteTopUpEntry) return;
+    if (
+      !window.confirm(
+        `Hapus riwayat tambahan budget +${formatIDR(entry.amount)}? Approved Budget akan otomatis dikurangi.`
+      )
+    ) {
+      return;
+    }
+    await onDeleteTopUpEntry(entry.id);
+    setTopUpSuccessMsg(
+      `Riwayat tambah budget ${formatIDR(entry.amount)} telah dihapus.`
+    );
+  };
+
+  // Collapsible Accordion States (Compact Mobile View)
+  const [isTxListExpanded, setIsTxListExpanded] = useState<boolean>(false);
+  const [isBukuKasExpanded, setIsBukuKasExpanded] = useState<boolean>(false);
 
   const surfaceCard = isDark
     ? 'bg-slate-900/80 border-slate-800 text-slate-100'
@@ -275,92 +380,9 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
     void processAndScanReceiptFile(file);
   };
 
-  const openInAppReceiptCamera = async () => {
-    setInAppCameraError('');
-    setIsInAppCameraOpen(true);
-    setIsCameraStarting(true);
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        throw new Error(
-          'Browser tidak mendukung akses kamera langsung. Silakan gunakan Pilih Foto Galeri.'
-        );
-      }
-      stopInAppCameraStream();
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: 'environment' },
-          width: { ideal: 1920 },
-          height: { ideal: 1080 },
-        },
-        audio: false,
-      });
-      cameraStreamRef.current = stream;
-      if (cameraVideoRef.current) {
-        cameraVideoRef.current.srcObject = stream;
-        await cameraVideoRef.current.play().catch(() => {});
-      }
-    } catch (err: any) {
-      setInAppCameraError(
-        err?.message ||
-          'Izin kamera ditolak atau kamera belakang tidak tersedia di perangkat ini.'
-      );
-    } finally {
-      setIsCameraStarting(false);
-    }
-  };
-
   const handleTriggerCameraCapture = () => {
     setFormError('');
-    if (cameraInputRef.current) {
-      try {
-        cameraInputRef.current.click();
-        return;
-      } catch {
-        // Fallback below
-      }
-    }
-    void openInAppReceiptCamera();
-  };
-
-  const handleCaptureFromInAppCamera = async () => {
-    const video = cameraVideoRef.current;
-    if (!video || !video.videoWidth || !video.videoHeight) {
-      setInAppCameraError('Kamera belum siap. Tunggu sebentar lalu coba lagi.');
-      return;
-    }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      setInAppCameraError('Gagal memproses frame kamera.');
-      return;
-    }
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          setInAppCameraError('Gagal mengambil gambar dari kamera.');
-          return;
-        }
-        const capturedFile = new File([blob], `struk-kamera-${Date.now()}.jpg`, {
-          type: 'image/jpeg',
-          lastModified: Date.now(),
-        });
-        stopInAppCameraStream();
-        setIsInAppCameraOpen(false);
-        void processAndScanReceiptFile(capturedFile);
-      },
-      'image/jpeg',
-      0.92
-    );
-  };
-
-  const handleCloseInAppCamera = () => {
-    stopInAppCameraStream();
-    setIsInAppCameraOpen(false);
-    setInAppCameraError('');
+    cameraInputRef.current?.click();
   };
 
   const handleSubmitTopUpBudget = async (e: React.FormEvent) => {
@@ -376,6 +398,11 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
         amountToAdd: parsedAmount,
         note: topUpNoteInput.trim(),
       });
+      setTopUpSuccessMsg(
+        `Tambahan budget +${formatIDR(
+          parsedAmount
+        )} berhasil disimpan ke Approved Budget & Buku Kas!`
+      );
       setTopUpAmountInput('');
       setTopUpNoteInput('');
       setShowTopUpModal(false);
@@ -655,270 +682,304 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
         <>
           {visibleEvents.length > 0 && (
             <>
-              {/* Over-Budget Alert Banner */}
-          {isOverBudget && (
-            <div
-              data-testid="petty-cash-overbudget-alert"
-              className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs flex items-center justify-between gap-3"
-            >
-              <div className="flex items-center gap-2.5">
-                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0" />
-                <div>
-                  <p className="font-bold text-rose-200">
-                    Peringatan Over-Budget: Pengeluaran Melebihi Plafon Event!
-                  </p>
-                  <p className="text-[11px] text-rose-300/90">
-                    Total terpakai ({formatIDR(summary.totalSpent)}) melebihi
-                    Approved Budget ({formatIDR(summary.approvedBudget)}) sebesar{' '}
-                    <strong>{formatIDR(Math.abs(summary.remainingBalance))}</strong>.
-                  </p>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Event Selector & 3 Real-Time Balance Cards */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 md:gap-4 items-stretch">
-            <div
-              className={`lg:col-span-5 p-3.5 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}
-            >
-              <div className="space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label
-                    htmlFor="active-event-select"
-                    className="block text-xs font-semibold text-[#00B4D8]"
-                  >
-                    Pilih Event Petty Cash:
-                  </label>
-                  <span
-                    data-testid="pc-event-status-badge"
-                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
-                      activeEvent.is_completed
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                        : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
-                    }`}
-                  >
-                    {activeEvent.is_completed
-                      ? '✓ EVENT SELESAI'
-                      : '● EVENT AKTIF'}
-                  </span>
-                </div>
-
-                <select
-                  id="active-event-select"
-                  data-testid="active-event-select"
-                  value={activeEvent.eventId}
-                  onChange={(e) => onSelectEvent(e.target.value)}
-                  className={`w-full px-3 py-2.5 rounded-lg text-xs font-semibold border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${inputCls}`}
+              {/* Event Selector Card (Full-Width Above KPI Strip) */}
+              <div className="space-y-3.5">
+                <div
+                  className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}
                 >
-                  {visibleEvents.map((ev) => (
-                    <option key={ev.eventId} value={ev.eventId}>
-                      [{ev.is_completed ? 'SELESAI' : 'AKTIF'}]{' '}
-                      {ev.event_name || ev.eventName}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div
-                className={`mt-3 pt-3 border-t border-slate-700/30 text-xs space-y-2 ${mutedText}`}
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] truncate">
-                    Dibuat: <strong className="text-[#00B4D8]">{activeEvent.created_by || '-'}</strong>
-                  </span>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {canTopUpBudget && !activeEvent.is_completed && activeEvent.eventId !== 'evt_none' && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTopUpError('');
-                          setShowTopUpModal(true);
-                        }}
-                        data-testid="topup-budget-btn"
-                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                  <div className="space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="active-event-select"
+                        className="block text-xs font-semibold text-[#00B4D8]"
                       >
-                        <Wallet className="w-3.5 h-3.5" />
-                        <span>+ Tambah Budget</span>
-                      </button>
-                    )}
-
-                    {hasFullAccess && !activeEvent.is_completed && (
-                      <button
-                        type="button"
-                        disabled={isCompletingEvent}
-                        onClick={() => void onMarkEventCompleted()}
-                        data-testid="mark-event-completed-btn"
-                        className="px-3 py-1.5 rounded-lg text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                        Pilih Event Petty Cash:
+                      </label>
+                      <span
+                        data-testid="pc-event-status-badge"
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${
+                          activeEvent.is_completed
+                            ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                            : 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                        }`}
                       >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>
-                          {isCompletingEvent ? 'Menyimpan...' : 'Tutup Event'}
-                        </span>
-                      </button>
-                    )}
-
-                    {activeEvent.is_completed && (
-                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
-                        <Lock className="w-3.5 h-3.5" />
-                        <span>Ditutup</span>
+                        {activeEvent.is_completed
+                          ? '✓ EVENT SELESAI'
+                          : '● EVENT AKTIF'}
                       </span>
-                    )}
+                    </div>
+
+                    <select
+                      id="active-event-select"
+                      data-testid="active-event-select"
+                      value={activeEvent.eventId}
+                      onChange={(e) => onSelectEvent(e.target.value)}
+                      className={`w-full px-3 py-2.5 rounded-xl text-xs font-semibold border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${inputCls}`}
+                    >
+                      {visibleEvents.map((ev) => (
+                        <option key={ev.eventId} value={ev.eventId}>
+                          [{ev.is_completed ? 'SELESAI' : 'AKTIF'}]{' '}
+                          {ev.event_name || ev.eventName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div
+                    className={`mt-3 pt-3 border-t border-slate-700/30 text-xs space-y-2 ${mutedText}`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] truncate">
+                        Dibuat: <strong className="text-[#00B4D8]">{activeEvent.created_by || '-'}</strong>
+                      </span>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {canTopUpBudget && !activeEvent.is_completed && activeEvent.eventId !== 'evt_none' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTopUpError('');
+                              setShowTopUpModal(true);
+                            }}
+                            data-testid="topup-budget-btn"
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 flex items-center gap-1.5 shadow-sm cursor-pointer"
+                          >
+                            <Wallet className="w-3.5 h-3.5" />
+                            <span>+ Tambah Budget</span>
+                          </button>
+                        )}
+
+                        {hasFullAccess && !activeEvent.is_completed && (
+                          <button
+                            type="button"
+                            disabled={isCompletingEvent}
+                            onClick={() => void onMarkEventCompleted()}
+                            data-testid="mark-event-completed-btn"
+                            className="px-3 py-1.5 rounded-xl text-[11px] font-semibold text-white bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>
+                              {isCompletingEvent ? 'Menyimpan...' : 'Tutup Event'}
+                            </span>
+                          </button>
+                        )}
+
+                        {activeEvent.is_completed && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                            <Lock className="w-3.5 h-3.5" />
+                            <span>Ditutup</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Personel Diotorisasi (Chips with Avatar Initials, Full Name & Role) */}
+                    <div className="space-y-1.5 pt-1">
+                      <p className="text-[11px] font-semibold text-[#00B4D8]">
+                        Personel Diotorisasi:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {(() => {
+                          const entries =
+                            activeEvent.involvedPersonnelNames &&
+                            activeEvent.involvedPersonnelNames.length > 0
+                              ? activeEvent.involvedPersonnelNames
+                              : activeEvent.authorized_personnel || [];
+                          if (entries.length === 0) {
+                            return (
+                              <span className={`text-[11px] ${mutedText}`}>-</span>
+                            );
+                          }
+                          return entries.map((entry, idx) => {
+                            const raw = String(entry).trim();
+                            const matchRole = raw.match(/^(.+?)\s*\(([^)]+)\)$/);
+                            const displayName = matchRole ? matchRole[1].trim() : raw;
+                            const displayRole = matchRole ? matchRole[2].trim() : '';
+                            const initials =
+                              displayName
+                                .split(/\s+/)
+                                .slice(0, 2)
+                                .map((p) => p[0]?.toUpperCase() || '')
+                                .join('') || 'P';
+                            return (
+                              <span
+                                key={`${raw}-${idx}`}
+                                className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] border ${
+                                  isDark
+                                    ? 'bg-slate-950/85 border-slate-700/80 text-slate-200'
+                                    : 'bg-sky-50 border-sky-200 text-slate-800'
+                                }`}
+                              >
+                                <span className="w-5 h-5 rounded-full bg-gradient-to-br from-[#0277BD] to-[#00B4D8] text-white text-[9px] font-bold flex items-center justify-center shrink-0">
+                                  {initials}
+                                </span>
+                                <span className="font-semibold">{displayName}</span>
+                                {displayRole && (
+                                  <span className={`text-[10px] ${mutedText}`}>
+                                    · {displayRole}
+                                  </span>
+                                )}
+                              </span>
+                            );
+                          });
+                        })()}
+                      </div>
+                    </div>
                   </div>
                 </div>
 
-                <p className="text-[11px] text-[#00B4D8] line-clamp-2 break-words">
-                  <strong>Personel Diotorisasi:</strong>{' '}
-                  {activeEvent.involvedPersonnelNames &&
-                  activeEvent.involvedPersonnelNames.length > 0
-                    ? activeEvent.involvedPersonnelNames.join(', ')
-                    : activeEvent.authorized_personnel?.join(', ') || '-'}
-                </p>
-              </div>
-            </div>
+                {/* 3 Compact Apple Bento Financial Summary Cards (Uniform Vertical Alignment) */}
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 items-stretch">
+                  {/* Approved Budget */}
+                  <div className={`p-4 sm:p-5 rounded-3xl border min-w-0 flex flex-col justify-start liquid-card-hover ${surfaceCard}`}>
+                    <div className="min-h-[22px] flex items-center justify-between gap-2">
+                      <p className={`text-xs font-semibold truncate ${mutedText}`}>
+                        Approved Budget
+                      </p>
+                      {Array.isArray(activeEvent.topUpHistory) &&
+                        activeEvent.topUpHistory.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setShowTopUpHistory((prev) => !prev)}
+                            data-testid="topup-history-toggle-btn"
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 hover:bg-[#00B4D8]/25 cursor-pointer shrink-0"
+                          >
+                            <History className="w-3 h-3" />
+                            <span>+{activeEvent.topUpHistory.length}x</span>
+                          </button>
+                        )}
+                    </div>
+                    <p
+                      data-testid="approved-budget-display"
+                      className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 text-[#00B4D8] truncate"
+                    >
+                      {formatIDR(summary.approvedBudget)}
+                    </p>
 
-            {/* 3 Financial Summary Cards */}
-            <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2.5 md:gap-4">
-              {/* Approved Budget */}
-              <div className={`p-3.5 md:p-5 rounded-xl border min-w-0 flex flex-col justify-between ${surfaceCard}`}>
-                <div>
-                  <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
-                    Approved Budget
-                  </p>
-                  <p
-                    data-testid="approved-budget-display"
-                    className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-[#00B4D8] truncate"
-                  >
-                    {formatIDR(summary.approvedBudget)}
-                  </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 truncate ${mutedText}`}>
-                    Plafon Dana Event
-                  </p>
-                </div>
-
-                {Array.isArray(activeEvent.topUpHistory) &&
-                  activeEvent.topUpHistory.length > 0 && (
-                    <div className="mt-2 pt-2 border-t border-slate-700/30">
-                      <button
-                        type="button"
-                        onClick={() => setShowTopUpHistory((prev) => !prev)}
-                        data-testid="topup-history-toggle-btn"
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 hover:bg-[#00B4D8]/25 cursor-pointer"
-                      >
-                        <History className="w-3 h-3" />
-                        <span>
-                          +{activeEvent.topUpHistory.length}x Top-Up (
-                          {formatIDR(
-                            activeEvent.topUpHistory.reduce(
-                              (sum, item) => sum + (Number(item.amount) || 0),
-                              0
-                            )
-                          )}
-                          )
-                        </span>
-                      </button>
-
-                      {showTopUpHistory && (
-                        <div className="mt-2 space-y-1.5 max-h-28 overflow-y-auto pr-1 text-[10px]">
-                          {[...activeEvent.topUpHistory].reverse().map((entry) => (
-                            <div
-                              key={entry.id}
-                              className={`p-1.5 rounded-lg border ${
-                                isDark
-                                  ? 'bg-slate-950/80 border-slate-800 text-slate-300'
-                                  : 'bg-slate-50 border-slate-200 text-slate-700'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-1 font-mono font-bold text-[#00B4D8]">
-                                <span>+{formatIDR(entry.amount)}</span>
-                                <span className="text-[9px] text-slate-400">
-                                  {entry.addedAt
-                                    ? new Date(entry.addedAt).toLocaleDateString('id-ID', {
-                                        day: '2-digit',
-                                        month: 'short',
-                                      })
-                                    : '-'}
-                                </span>
-                              </div>
-                              {entry.note && (
-                                <p className="text-[10px] truncate">{entry.note}</p>
-                              )}
-                              <p className="text-[9px] text-slate-400 truncate">
-                                Oleh: {entry.addedByName || entry.addedByEmail}
-                              </p>
+                    {Array.isArray(activeEvent.topUpHistory) &&
+                      activeEvent.topUpHistory.length > 0 && (
+                        <div
+                          className="liquid-accordion-grid"
+                          data-open={showTopUpHistory ? 'true' : 'false'}
+                        >
+                          <div className="liquid-accordion-inner">
+                            <div className="mt-2.5 pt-2.5 border-t border-slate-700/30 space-y-1.5 max-h-28 overflow-y-auto pr-1 text-[10px]">
+                              {[...activeEvent.topUpHistory].reverse().map((entry) => {
+                                const canManageEntry = canManageTopUpEntry(entry);
+                                return (
+                                  <div
+                                    key={entry.id}
+                                    className={`p-2 rounded-xl border space-y-1 ${
+                                      isDark
+                                        ? 'bg-slate-950/80 border-slate-800 text-slate-300'
+                                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                                    }`}
+                                  >
+                                    <div className="flex items-center justify-between gap-1 font-mono font-bold text-[#00B4D8]">
+                                      <span>+{formatIDR(entry.amount)}</span>
+                                      <span className="text-[9px] text-slate-400">
+                                        {entry.addedAt
+                                          ? formatIndonesianDateWithDay(entry.addedAt, 'short')
+                                          : '-'}
+                                      </span>
+                                    </div>
+                                    {entry.note && (
+                                      <p className="text-[10px] truncate">{entry.note}</p>
+                                    )}
+                                    <div className="flex items-center justify-between gap-1">
+                                      <p className="text-[9px] text-slate-400 truncate">
+                                        Oleh: {entry.addedByName || entry.addedByEmail}
+                                      </p>
+                                      {canManageEntry && (onEditTopUpEntry || onDeleteTopUpEntry) && (
+                                        <div className="flex items-center gap-1 shrink-0">
+                                          {onEditTopUpEntry && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleOpenEditTopUpModal(entry)}
+                                              className="p-1 rounded bg-[#00B4D8]/15 text-[#00B4D8] hover:bg-[#00B4D8]/25 cursor-pointer"
+                                              title="Edit Tambahan Budget"
+                                            >
+                                              <Pencil className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                          {onDeleteTopUpEntry && (
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleConfirmDeleteTopUp(entry)}
+                                              className="p-1 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                                              title="Hapus Tambahan Budget"
+                                            >
+                                              <Trash2 className="w-2.5 h-2.5" />
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
                             </div>
-                          ))}
+                          </div>
                         </div>
                       )}
+                  </div>
+
+                  {/* Total Terpakai */}
+                  <div className={`p-4 sm:p-5 rounded-3xl border min-w-0 flex flex-col justify-start liquid-card-hover ${surfaceCard}`}>
+                    <div className="min-h-[22px] flex items-center justify-between gap-2">
+                      <p className={`text-xs font-semibold truncate ${mutedText}`}>
+                        Total Terpakai
+                      </p>
                     </div>
-                  )}
-              </div>
+                    <p
+                      data-testid="total-spent-display"
+                      className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 text-amber-500 truncate"
+                    >
+                      {formatIDR(summary.totalSpent)}
+                    </p>
+                  </div>
 
-              {/* Total Terpakai */}
-              <div className={`p-3.5 md:p-5 rounded-xl border min-w-0 ${surfaceCard}`}>
-                <p className={`text-[11px] md:text-xs font-medium truncate ${mutedText}`}>
-                  Total Terpakai
-                </p>
-                <p
-                  data-testid="total-spent-display"
-                  className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 text-amber-500 truncate"
-                >
-                  {formatIDR(summary.totalSpent)}
-                </p>
-                <p className={`text-[10px] md:text-[11px] mt-1 font-mono truncate ${mutedText}`}>
-                  {activeExpenses.length} Struk · {summary.utilizationPercent}%
-                </p>
-              </div>
-
-              {/* Sisa Saldo */}
-              <div
-                data-testid="remaining-balance-card"
-                className={`col-span-2 sm:col-span-1 p-3.5 md:p-5 rounded-xl border min-w-0 transition-all ${
-                  isOverBudget
-                    ? 'bg-rose-500/15 border-2 border-rose-500 shadow-lg shadow-rose-500/10'
-                    : activeEvent.is_completed
-                    ? 'bg-emerald-500/15 border-2 border-emerald-400'
-                    : surfaceCard
-                }`}
-              >
-                <div className="flex items-center justify-between gap-1">
-                  <p
-                    data-testid="remaining-balance-label"
-                    className={`text-[11px] md:text-xs font-bold truncate ${
+                  {/* Sisa Saldo */}
+                  <div
+                    data-testid="remaining-balance-card"
+                    className={`col-span-2 sm:col-span-1 p-4 sm:p-5 rounded-3xl border min-w-0 flex flex-col justify-start liquid-card-hover ${
                       isOverBudget
-                        ? 'text-rose-300'
+                        ? 'bg-rose-500/15 border-2 border-rose-500 shadow-lg shadow-rose-500/10'
                         : activeEvent.is_completed
-                        ? 'text-emerald-300'
-                        : mutedText
+                        ? 'bg-emerald-500/15 border-2 border-emerald-400'
+                        : surfaceCard
                     }`}
                   >
-                    {activeEvent.is_completed ? 'Sisa Refund Kantor' : 'Sisa Saldo'}
-                  </p>
-                  {isOverBudget && (
-                    <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase bg-rose-500/30 text-rose-200 border border-rose-400/40 shrink-0">
-                      Over-Budget
-                    </span>
-                  )}
+                    <div className="min-h-[22px] flex items-center justify-between gap-1.5">
+                      <p
+                        data-testid="remaining-balance-label"
+                        className={`text-xs font-semibold truncate ${
+                          isOverBudget
+                            ? 'text-rose-300'
+                            : activeEvent.is_completed
+                            ? 'text-emerald-300'
+                            : mutedText
+                        }`}
+                      >
+                        {activeEvent.is_completed ? 'Sisa Refund Kantor' : 'Sisa Saldo'}
+                      </p>
+                      {isOverBudget && (
+                        <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-rose-500/30 text-rose-200 border border-rose-400/40 shrink-0">
+                          OVER-BUDGET
+                        </span>
+                      )}
+                    </div>
+                    <p
+                      data-testid="remaining-balance-display"
+                      className={`text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 truncate ${
+                        isOverBudget ? 'text-rose-400' : 'text-emerald-400'
+                      }`}
+                    >
+                      {formatIDR(summary.remainingBalance)}
+                    </p>
+                  </div>
                 </div>
-                <p
-                  data-testid="remaining-balance-display"
-                  className={`text-base md:text-lg font-bold font-mono tabular-nums mt-1 truncate ${
-                    isOverBudget ? 'text-rose-400' : 'text-emerald-400'
-                  }`}
-                >
-                  {formatIDR(summary.remainingBalance)}
-                </p>
-                <p className={`text-[10px] md:text-[11px] mt-1 truncate ${mutedText}`}>
-                  {isOverBudget
-                    ? 'Melebihi plafon event'
-                    : activeEvent.is_completed
-                    ? 'Disetor kembali ke Finance'
-                    : 'Saldo aktif tersedia'}
-                </p>
               </div>
-            </div>
-          </div>
             </>
           )}
 
@@ -987,22 +1048,6 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                   >
                     <Camera className="w-4 h-4" />
                     <span>Foto Kamera Struk</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={isScanning || isSubmittingTransaction}
-                    onClick={() => void openInAppReceiptCamera()}
-                    data-testid="petty-cash-inapp-camera-btn"
-                    title="Gunakan Kamera In-App langsung jika browser memblokir aplikasi kamera HP"
-                    className={`px-3 py-2 rounded-xl text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
-                      isDark
-                        ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20'
-                        : 'border-cyan-600/30 bg-cyan-50 text-cyan-800 hover:bg-cyan-100'
-                    }`}
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Kamera In-App</span>
                   </button>
 
                   <button
@@ -1249,8 +1294,10 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                             type="text"
                             inputMode="numeric"
                             value={customEventBudget}
-                            onChange={(e) => setCustomEventBudget(e.target.value)}
-                            placeholder="Contoh: 10000000"
+                            onChange={(e) =>
+                              setCustomEventBudget(formatThousandsWithDots(e.target.value))
+                            }
+                            placeholder="Contoh: 10.000.000"
                             className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                           />
                         </div>
@@ -1292,6 +1339,11 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                         onChange={(e) => setReceiptDate(e.target.value)}
                         className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2.5 rounded-lg text-xs font-mono border ${inputCls}`}
                       />
+                      {receiptDate && (
+                        <p className="text-[11px] font-medium text-[#00B4D8] mt-1">
+                          {formatIndonesianDateWithDay(receiptDate, 'full')}
+                        </p>
+                      )}
                     </div>
 
                     <div>
@@ -1364,339 +1416,563 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
             </form>
           )}
 
-          {/* Transactions History Table (`public.pc_transactions`) */}
-          <div className={`p-4 md:p-6 rounded-2xl border min-w-0 ${surfaceCard}`}>
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-              <div>
-                <h2 className="text-base font-bold font-display">
+          {/* Transactions History Table (`public.pc_transactions`) — Collapsible Accordion */}
+          <div className={`rounded-3xl border min-w-0 overflow-hidden liquid-spring ${surfaceCard}`}>
+            <button
+              type="button"
+              onClick={() => setIsTxListExpanded((prev) => !prev)}
+              data-testid="petty-cash-tx-accordion-toggle"
+              className="w-full p-4 md:px-6 md:py-4 flex items-center justify-between gap-3 text-left hover:bg-slate-800/15 liquid-spring cursor-pointer"
+            >
+              <div className="min-w-0">
+                <h2 className="text-sm sm:text-base font-bold font-display">
                   Daftar Transaksi Petty Cash ({activeExpenses.length} Struk)
                 </h2>
-                <p className={`text-xs ${mutedText}`}>
-                  Event:{' '}
-                  <strong>
-                    {activeEvent.event_name || activeEvent.eventName}
-                  </strong>{' '}
-                  · Klik baris atau tombol <strong>Lihat Struk</strong> untuk
-                  preview foto asli.
+                <p className={`text-xs truncate ${mutedText}`}>
+                  Event: <strong>{activeEvent.event_name || activeEvent.eventName}</strong> · Total:{' '}
+                  <strong className="font-mono text-amber-400">
+                    {formatIDR(summary.totalSpent)}
+                  </strong>
                 </p>
               </div>
-              <span className="text-xs font-mono font-bold text-amber-400 shrink-0">
-                Total Terpakai: {formatIDR(summary.totalSpent)}
-              </span>
-            </div>
+              <ChevronDown
+                className={`w-5 h-5 text-[#00B4D8] shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  isTxListExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
 
-            {activeExpenses.length === 0 ? (
-              <div
-                data-testid="petty-cash-empty-blank-slate"
-                className="my-4 p-8 rounded-xl border border-dashed border-slate-700/60 text-center space-y-2"
-              >
-                <Receipt className="w-8 h-8 text-[#00B4D8] mx-auto opacity-80" />
-                <p className="text-sm font-bold font-display">
-                  Belum Ada Transaksi Tercatat
-                </p>
-                <p className={`text-xs max-w-md mx-auto ${mutedText}`}>
-                  Gunakan fitur <strong>Foto Kamera Struk</strong> atau{' '}
-                  <strong>Pilih Foto Galeri</strong> di atas untuk memindai dan
-                  menyimpan pengeluaran pertama event ini.
-                </p>
-              </div>
-            ) : (
-              <div className="overflow-x-auto w-full">
-                <table
-                  data-testid="petty-cash-table"
-                  className="w-full text-left border-collapse text-xs min-w-[680px]"
-                >
-                  <thead>
-                    <tr
-                      className={`border-b ${
-                        isDark
-                          ? 'border-slate-800 text-slate-400'
-                          : 'border-slate-200 text-slate-600'
-                      }`}
-                    >
-                      <th className="py-2.5 px-2.5 font-semibold">Tanggal</th>
-                      <th className="py-2.5 px-2.5 font-semibold">
-                        Merchant &amp; Kategori
-                      </th>
-                      <th className="py-2.5 px-2.5 font-semibold">
-                        Diinput Oleh
-                      </th>
-                      <th className="py-2.5 px-2.5 font-semibold text-right">
-                        Nominal (IDR)
-                      </th>
-                      <th className="py-2.5 px-2.5 font-semibold">
-                        Foto Struk Asli
-                      </th>
-                      {hasFullAccess && (
-                        <th className="py-2.5 px-2.5 font-semibold text-right">
-                          Aksi Admin
-                        </th>
-                      )}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/40">
-                    {activeExpenses.map((exp) => {
-                      const imgUrl = exp.receipt_url || exp.receiptDataUrl || '';
-                      return (
-                        <tr
-                          key={exp.id}
-                          data-testid={`petty-cash-row-${exp.id}`}
-                          onClick={() => onSelectReceiptPreview(exp)}
-                          className="cursor-pointer hover:bg-slate-800/30 transition-colors"
-                        >
-                          <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
-                            {exp.receipt_date || exp.date}
-                          </td>
-                          <td className="py-2.5 px-2.5">
-                            <p className="font-semibold">{exp.merchant}</p>
-                            <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-medium bg-[#00B4D8]/15 text-[#00B4D8]">
-                              {exp.category}
-                            </span>
-                          </td>
-                          <td className="py-2.5 px-2.5 font-mono text-[11px] text-slate-400">
-                            {exp.submitted_by || exp.submittedBy}
-                          </td>
-                          <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-[#00B4D8] whitespace-nowrap">
-                            {formatIDR(exp.amount)}
-                          </td>
-                          <td className="py-2.5 px-2.5">
-                            <div className="flex items-center gap-2">
-                              {imgUrl ? (
-                                <img
-                                  src={imgUrl}
-                                  alt={exp.merchant}
-                                  referrerPolicy="no-referrer"
-                                  className="w-11 h-9 object-cover rounded border border-slate-700 shrink-0"
-                                />
-                              ) : (
-                                <Receipt className="w-4 h-4 text-[#00B4D8] shrink-0" />
-                              )}
-                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:underline">
-                                <Eye className="w-3.5 h-3.5" />
-                                Lihat Struk
+            <div
+              className="liquid-accordion-grid"
+              data-open={isTxListExpanded ? 'true' : 'false'}
+            >
+              <div className="liquid-accordion-inner">
+                <div className="px-4 pb-4 md:px-6 md:pb-6 pt-2 border-t border-slate-800/40">
+                {activeExpenses.length === 0 ? (
+                  <div
+                    data-testid="petty-cash-empty-blank-slate"
+                    className="my-3 p-6 rounded-2xl border border-dashed border-slate-700/60 text-center space-y-2"
+                  >
+                    <Receipt className="w-8 h-8 text-[#00B4D8] mx-auto opacity-80" />
+                    <p className="text-sm font-bold font-display">
+                      Belum Ada Transaksi Tercatat
+                    </p>
+                    <p className={`text-xs max-w-md mx-auto ${mutedText}`}>
+                      Gunakan fitur <strong>Foto Kamera Struk</strong> atau{' '}
+                      <strong>Pilih Foto Galeri</strong> di atas untuk memindai dan
+                      menyimpan pengeluaran pertama event ini.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    {/* Mobile Card List (< 768px) — Zero Horizontal Scroll */}
+                    <div className="md:hidden space-y-2.5">
+                      {activeExpenses.map((exp) => {
+                        const imgUrl = exp.receipt_url || exp.receiptDataUrl || '';
+                        return (
+                          <div
+                            key={`mob_${exp.id}`}
+                            onClick={() => onSelectReceiptPreview(exp)}
+                            className={`p-3.5 rounded-2xl border space-y-2 cursor-pointer ${
+                              isDark
+                                ? 'bg-slate-950/75 border-slate-800'
+                                : 'bg-slate-50 border-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="text-sm font-bold truncate">{exp.merchant}</p>
+                                <p className="text-[11px] font-mono text-[#00B4D8]">
+                                  {formatIndonesianDateWithDay(
+                                    exp.receipt_date || exp.date,
+                                    'short'
+                                  )}
+                                </p>
+                              </div>
+                              <p className="text-sm font-bold font-mono text-amber-400 shrink-0">
+                                {formatIDR(exp.amount)}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                              <span className="px-2 py-0.5 rounded-full bg-[#00B4D8]/15 text-[#00B4D8]">
+                                {exp.category}
                               </span>
-                              {imgUrl.startsWith('http') && (
-                                <a
-                                  href={imgUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  onClick={(ev) => ev.stopPropagation()}
-                                  title="Buka foto asli di tab baru"
-                                  className="p-1 rounded text-slate-400 hover:text-[#00B4D8]"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
+                              <span className={`truncate ${mutedText}`}>
+                                {exp.submitted_by || exp.submittedBy}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/40">
+                              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400">
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Lihat Struk</span>
+                              </span>
+                              {hasFullAccess && (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={(ev) => openEditModal(exp, ev)}
+                                    className="p-1.5 rounded-lg bg-slate-800 text-sky-400"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingTxId === exp.id}
+                                    onClick={(ev) => void handleConfirmDelete(exp, ev)}
+                                    className="p-1.5 rounded-lg bg-slate-800 text-rose-400"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
                               )}
                             </div>
-                          </td>
-                          {hasFullAccess && (
-                            <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
-                              <div className="inline-flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={(ev) => openEditModal(exp, ev)}
-                                  title="Edit Transaksi"
-                                  className="p-1.5 rounded-lg bg-slate-800 text-sky-400 hover:bg-slate-700"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={deletingTxId === exp.id}
-                                  onClick={(ev) => void handleConfirmDelete(exp, ev)}
-                                  title="Hapus Transaksi"
-                                  className="p-1.5 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          )}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Table (>= 768px) */}
+                    <div className="hidden md:block overflow-x-auto w-full">
+                      <table
+                        data-testid="petty-cash-table"
+                        className="w-full text-left border-collapse text-xs min-w-[680px]"
+                      >
+                        <thead>
+                          <tr
+                            className={`border-b ${
+                              isDark
+                                ? 'border-slate-800 text-slate-400'
+                                : 'border-slate-200 text-slate-600'
+                            }`}
+                          >
+                            <th className="py-2.5 px-2.5 font-semibold">Tanggal</th>
+                            <th className="py-2.5 px-2.5 font-semibold">
+                              Merchant &amp; Kategori
+                            </th>
+                            <th className="py-2.5 px-2.5 font-semibold">
+                              Diinput Oleh
+                            </th>
+                            <th className="py-2.5 px-2.5 font-semibold text-right">
+                              Nominal (IDR)
+                            </th>
+                            <th className="py-2.5 px-2.5 font-semibold">
+                              Foto Struk Asli
+                            </th>
+                            {hasFullAccess && (
+                              <th className="py-2.5 px-2.5 font-semibold text-right">
+                                Aksi Admin
+                              </th>
+                            )}
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/40">
+                          {activeExpenses.map((exp) => {
+                            const imgUrl = exp.receipt_url || exp.receiptDataUrl || '';
+                            return (
+                              <tr
+                                key={exp.id}
+                                data-testid={`petty-cash-row-${exp.id}`}
+                                onClick={() => onSelectReceiptPreview(exp)}
+                                className="cursor-pointer hover:bg-slate-800/30 transition-colors"
+                              >
+                                <td className="py-2.5 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                                  {formatIndonesianDateWithDay(
+                                    exp.receipt_date || exp.date,
+                                    'short'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-2.5">
+                                  <p className="font-semibold">{exp.merchant}</p>
+                                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded text-[10px] font-medium bg-[#00B4D8]/15 text-[#00B4D8]">
+                                    {exp.category}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-2.5 font-mono text-[11px] text-slate-400">
+                                  {exp.submitted_by || exp.submittedBy}
+                                </td>
+                                <td className="py-2.5 px-2.5 text-right font-mono tabular-nums font-bold text-[#00B4D8] whitespace-nowrap">
+                                  {formatIDR(exp.amount)}
+                                </td>
+                                <td className="py-2.5 px-2.5">
+                                  <div className="flex items-center gap-2">
+                                    {imgUrl ? (
+                                      <img
+                                        src={imgUrl}
+                                        alt={exp.merchant}
+                                        referrerPolicy="no-referrer"
+                                        className="w-11 h-9 object-cover rounded border border-slate-700 shrink-0"
+                                      />
+                                    ) : (
+                                      <Receipt className="w-4 h-4 text-[#00B4D8] shrink-0" />
+                                    )}
+                                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-400 hover:underline">
+                                      <Eye className="w-3.5 h-3.5" />
+                                      Lihat Struk
+                                    </span>
+                                    {imgUrl.startsWith('http') && (
+                                      <a
+                                        href={imgUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(ev) => ev.stopPropagation()}
+                                        title="Buka foto asli di tab baru"
+                                        className="p-1 rounded text-slate-400 hover:text-[#00B4D8]"
+                                      >
+                                        <ExternalLink className="w-3.5 h-3.5" />
+                                      </a>
+                                    )}
+                                  </div>
+                                </td>
+                                {hasFullAccess && (
+                                  <td className="py-2.5 px-2.5 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={(ev) => openEditModal(exp, ev)}
+                                        title="Edit Transaksi"
+                                        className="p-1.5 rounded-lg bg-slate-800 text-sky-400 hover:bg-slate-700"
+                                      >
+                                        <Pencil className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={deletingTxId === exp.id}
+                                        onClick={(ev) => void handleConfirmDelete(exp, ev)}
+                                        title="Hapus Transaksi"
+                                        className="p-1.5 rounded-lg bg-slate-800 text-rose-400 hover:bg-rose-500/20 disabled:opacity-50"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </td>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+                </div>
               </div>
-            )}
+            </div>
           </div>
 
-          {/* Panel In-App Buku Kas (Debit & Kredit) — Khusus Role finance, exec, dan digital */}
-          {canViewLedger && activeEvent.eventId !== 'evt_none' && (
+          {/* Panel In-App Buku Kas (Debit & Kredit) — Terbuka untuk Role Finance/Exec/Digital & Seluruh Personel Diotorisasi Event */}
+          {(canViewLedger || hasFullAccess || isAuthorizedForActiveEvent) &&
+            activeEvent.eventId !== 'evt_none' && (
             <div
               data-testid="petty-cash-buku-kas-panel"
-              className={`rounded-2xl border overflow-hidden ${surfaceCard}`}
+              className={`rounded-3xl border overflow-hidden liquid-spring ${surfaceCard}`}
             >
-              <div className="px-4 py-3 border-b border-slate-800/40 flex flex-wrap items-center justify-between gap-2">
-                <div>
+              <button
+                type="button"
+                onClick={() => setIsBukuKasExpanded((prev) => !prev)}
+                data-testid="petty-cash-bukukas-accordion-toggle"
+                className="w-full px-4 py-4 md:px-6 flex items-center justify-between gap-3 text-left hover:bg-slate-800/15 liquid-spring cursor-pointer"
+              >
+                <div className="min-w-0">
                   <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-emerald-400">
-                    Audit Realisasi Dana · Khusus Finance, Exec &amp; Digital
+                    Audit Realisasi Dana Event · Debit &amp; Kredit
                   </span>
-                  <h3 className="text-sm font-bold font-display">
+                  <h3 className="text-sm sm:text-base font-bold font-display truncate">
                     Buku Kas (Debit &amp; Kredit) — {activeEvent.event_name || activeEvent.eventName}
                   </h3>
+                  <p className={`text-xs font-mono ${mutedText}`}>
+                    Masuk: <strong className="text-emerald-400">{formatIDR(summary.approvedBudget)}</strong> · Keluar:{' '}
+                    <strong className="text-rose-400">{formatIDR(summary.totalSpent)}</strong> · Saldo:{' '}
+                    <strong className="text-[#00B4D8]">{formatIDR(summary.remainingBalance)}</strong>
+                  </p>
                 </div>
-                <span className="px-2.5 py-1 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
-                  Real-Time Ledger
-                </span>
-              </div>
+                <ChevronDown
+                  className={`w-5 h-5 text-[#00B4D8] shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    isBukuKasExpanded ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
 
-              {(() => {
-                const topUps = Array.isArray(activeEvent.topUpHistory)
-                  ? activeEvent.topUpHistory
-                  : [];
-                const totalTopUpAmt = topUps.reduce(
-                  (sum, item) => sum + (Number(item.amount) || 0),
-                  0
-                );
-                const initialPlafon = Math.max(
-                  0,
-                  summary.approvedBudget - totalTopUpAmt
-                );
-                const sortedExpenses = [...activeExpenses].sort((a, b) =>
-                  (a.receipt_date || a.date || '').localeCompare(
-                    b.receipt_date || b.date || ''
-                  )
-                );
+              <div
+                className="liquid-accordion-grid"
+                data-open={isBukuKasExpanded ? 'true' : 'false'}
+              >
+                <div className="liquid-accordion-inner">
+                  {(() => {
+                  const topUps = Array.isArray(activeEvent.topUpHistory)
+                    ? activeEvent.topUpHistory
+                    : [];
+                  const totalTopUpAmt = topUps.reduce(
+                    (sum, item) => sum + (Number(item.amount) || 0),
+                    0
+                  );
+                  const initialPlafon = Math.max(
+                    0,
+                    summary.approvedBudget - totalTopUpAmt
+                  );
+                  const sortedExpenses = [...activeExpenses].sort((a, b) =>
+                    (a.receipt_date || a.date || '').localeCompare(
+                      b.receipt_date || b.date || ''
+                    )
+                  );
 
-                type LedgerRow = {
-                  id: string;
-                  tanggal: string;
-                  rincian: string;
-                  masuk: number | null;
-                  keluar: number | null;
-                  saldo: number;
-                };
+                  type LedgerRow = {
+                    id: string;
+                    tanggal: string;
+                    rincian: string;
+                    masuk: number | null;
+                    keluar: number | null;
+                    saldo: number;
+                    topUpEntry?: PettyCashTopUpEntry;
+                  };
 
-                const rows: LedgerRow[] = [];
-                let runningSaldo = 0;
+                  const rows: LedgerRow[] = [];
+                  let runningSaldo = 0;
 
-                // 1. Plafon Awal (Debit)
-                runningSaldo += initialPlafon;
-                rows.push({
-                  id: 'ledger_init',
-                  tanggal: activeEvent.dateRange || '-',
-                  rincian: 'Plafon Dana Awal Event (Approved Budget)',
-                  masuk: initialPlafon,
-                  keluar: null,
-                  saldo: runningSaldo,
-                });
-
-                // 2. Riwayat + Tambah Budget (Debit)
-                topUps.forEach((entry, idx) => {
-                  const amt = Number(entry.amount) || 0;
-                  runningSaldo += amt;
-                  const dt = (entry.created_at || entry.addedAt || '').slice(0, 10) || '-';
-                  const actor =
-                    entry.addedByName || entry.added_by || entry.addedByEmail || '-';
+                  runningSaldo += initialPlafon;
                   rows.push({
-                    id: `ledger_topup_${entry.id || idx}`,
-                    tanggal: dt,
-                    rincian: `Penambahan Budget (${actor})${
-                      entry.note ? ` — ${entry.note}` : ''
-                    }`,
-                    masuk: amt,
+                    id: 'ledger_init',
+                    tanggal: activeEvent.dateRange || '-',
+                    rincian: 'Plafon Dana Awal Event (Approved Budget)',
+                    masuk: initialPlafon,
                     keluar: null,
                     saldo: runningSaldo,
                   });
-                });
 
-                // 3. Transaksi Pengeluaran (Kredit)
-                sortedExpenses.forEach((tx) => {
-                  const amt = Number(tx.amount) || 0;
-                  runningSaldo -= amt;
-                  rows.push({
-                    id: `ledger_tx_${tx.id}`,
-                    tanggal: tx.receipt_date || tx.date || '-',
-                    rincian: `${tx.merchant}${tx.category ? ` (${tx.category})` : ''}`,
-                    masuk: null,
-                    keluar: amt,
-                    saldo: runningSaldo,
+                  topUps.forEach((entry, idx) => {
+                    const amt = Number(entry.amount) || 0;
+                    runningSaldo += amt;
+                    const dt = (entry.created_at || entry.addedAt || '').slice(0, 10) || '-';
+                    const actor =
+                      entry.addedByName || entry.added_by || entry.addedByEmail || '-';
+                    rows.push({
+                      id: `ledger_topup_${entry.id || idx}`,
+                      tanggal: formatIndonesianDateWithDay(dt, 'short'),
+                      rincian: `Penambahan Budget (${actor})${
+                        entry.note ? ` — ${entry.note}` : ''
+                      }`,
+                      masuk: amt,
+                      keluar: null,
+                      saldo: runningSaldo,
+                      topUpEntry: entry,
+                    });
                   });
-                });
 
-                const finalSaldo = summary.approvedBudget - summary.totalSpent;
+                  sortedExpenses.forEach((tx) => {
+                    const amt = Number(tx.amount) || 0;
+                    runningSaldo -= amt;
+                    rows.push({
+                      id: `ledger_tx_${tx.id}`,
+                      tanggal: formatIndonesianDateWithDay(
+                        tx.receipt_date || tx.date,
+                        'short'
+                      ),
+                      rincian: `${tx.merchant}${tx.category ? ` (${tx.category})` : ''}`,
+                      masuk: null,
+                      keluar: amt,
+                      saldo: runningSaldo,
+                    });
+                  });
 
-                return (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-xs text-left">
-                      <thead
-                        className={
-                          isDark
-                            ? 'bg-slate-950/70 text-slate-300'
-                            : 'bg-slate-100 text-slate-700'
-                        }
-                      >
-                        <tr>
-                          <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
-                          <th className="py-2.5 px-3">Rincian Pemakaian</th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap text-emerald-400">
-                            Uang Masuk
-                          </th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap text-rose-400">
-                            Uang Keluar
-                          </th>
-                          <th className="py-2.5 px-3 text-right whitespace-nowrap">
-                            Saldo
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-800/40">
+                  const finalSaldo = summary.approvedBudget - summary.totalSpent;
+
+                  return (
+                    <div className="border-t border-slate-800/40 liquid-enter">
+                      {/* Mobile Card List (< 768px) */}
+                      <div className="md:hidden p-3.5 space-y-2">
                         {rows.map((row) => (
-                          <tr
-                            key={row.id}
-                            className={
+                          <div
+                            key={`mob_${row.id}`}
+                            className={`p-3 rounded-2xl border text-xs space-y-1 ${
                               isDark
-                                ? 'hover:bg-slate-950/40'
-                                : 'hover:bg-slate-50'
-                            }
-                          >
-                            <td className="py-2 px-3 font-mono whitespace-nowrap">
-                              {row.tanggal}
-                            </td>
-                            <td className="py-2 px-3 min-w-[200px]">
-                              {row.rincian}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-400 whitespace-nowrap">
-                              {row.masuk !== null ? formatIDR(row.masuk) : '-'}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-semibold text-rose-400 whitespace-nowrap">
-                              {row.keluar !== null ? formatIDR(row.keluar) : '-'}
-                            </td>
-                            <td className="py-2 px-3 text-right font-mono font-bold whitespace-nowrap">
-                              {formatIDR(row.saldo)}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                      <tfoot>
-                        <tr
-                          className={`border-t-2 border-[#00B4D8]/40 font-bold ${
-                            isDark ? 'bg-slate-950/80' : 'bg-slate-100'
-                          }`}
-                        >
-                          <td colSpan={2} className="py-3 px-3 uppercase tracking-wide">
-                            TOTAL
-                          </td>
-                          <td className="py-3 px-3 text-right font-mono text-emerald-400 whitespace-nowrap">
-                            {formatIDR(summary.approvedBudget)}
-                          </td>
-                          <td className="py-3 px-3 text-right font-mono text-rose-400 whitespace-nowrap">
-                            {formatIDR(summary.totalSpent)}
-                          </td>
-                          <td
-                            className={`py-3 px-3 text-right font-mono whitespace-nowrap ${
-                              finalSaldo < 0 ? 'text-rose-400' : 'text-[#00B4D8]'
+                                ? 'bg-slate-950/70 border-slate-800'
+                                : 'bg-slate-50 border-slate-200'
                             }`}
                           >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[11px] text-[#00B4D8]">
+                                {row.tanggal}
+                              </span>
+                              <span
+                                className={`font-mono font-bold ${
+                                  row.masuk !== null
+                                    ? 'text-emerald-400'
+                                    : 'text-rose-400'
+                                }`}
+                              >
+                                {row.masuk !== null
+                                  ? `+${formatIDR(row.masuk)}`
+                                  : `-${formatIDR(row.keluar || 0)}`}
+                              </span>
+                            </div>
+                            <p className="font-semibold">{row.rincian}</p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className={`text-[11px] font-mono ${mutedText}`}>
+                                Saldo: <strong>{formatIDR(row.saldo)}</strong>
+                              </p>
+                              {row.topUpEntry &&
+                                canManageTopUpEntry(row.topUpEntry) &&
+                                !activeEvent.is_completed &&
+                                (onEditTopUpEntry || onDeleteTopUpEntry) && (
+                                  <div className="flex items-center gap-1.5">
+                                    {onEditTopUpEntry && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleOpenEditTopUpModal(row.topUpEntry!)
+                                        }
+                                        className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Pencil className="w-3 h-3" />
+                                        <span>Edit</span>
+                                      </button>
+                                    )}
+                                    {onDeleteTopUpEntry && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          void handleConfirmDeleteTopUp(
+                                            row.topUpEntry!
+                                          )
+                                        }
+                                        className="px-2 py-1 rounded-lg text-[10px] font-semibold bg-rose-500/15 text-rose-400 inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Trash2 className="w-3 h-3" />
+                                        <span>Hapus</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                            </div>
+                          </div>
+                        ))}
+                        <div className="p-3 rounded-2xl border border-[#00B4D8]/40 bg-[#00B4D8]/10 text-xs flex items-center justify-between font-bold">
+                          <span>SALDO AKHIR</span>
+                          <span className="font-mono text-[#00B4D8]">
                             {formatIDR(finalSaldo)}
-                          </td>
-                        </tr>
-                      </tfoot>
-                    </table>
-                  </div>
-                );
-              })()}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Desktop Table (>= 768px) */}
+                      <div className="hidden md:block overflow-x-auto">
+                        <table className="w-full text-xs text-left">
+                          <thead
+                            className={
+                              isDark
+                                ? 'bg-slate-950/70 text-slate-300'
+                                : 'bg-slate-100 text-slate-700'
+                            }
+                          >
+                            <tr>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Tanggal</th>
+                              <th className="py-2.5 px-3">Rincian Pemakaian</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap text-emerald-400">
+                                Uang Masuk
+                              </th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap text-rose-400">
+                                Uang Keluar
+                              </th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                                Saldo
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/40">
+                            {rows.map((row) => (
+                              <tr
+                                key={row.id}
+                                className={
+                                  isDark
+                                    ? 'hover:bg-slate-950/40'
+                                    : 'hover:bg-slate-50'
+                                }
+                              >
+                                <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                  {row.tanggal}
+                                </td>
+                                <td className="py-2 px-3 min-w-[200px]">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span>{row.rincian}</span>
+                                    {row.topUpEntry &&
+                                      canManageTopUpEntry(row.topUpEntry) &&
+                                      !activeEvent.is_completed &&
+                                      (onEditTopUpEntry || onDeleteTopUpEntry) && (
+                                        <span className="inline-flex items-center gap-1 shrink-0">
+                                          {onEditTopUpEntry && (
+                                            <button
+                                              type="button"
+                                              data-testid={`edit-topup-btn-${row.topUpEntry.id}`}
+                                              onClick={() =>
+                                                handleOpenEditTopUpModal(row.topUpEntry!)
+                                              }
+                                              className="p-1 rounded bg-[#00B4D8]/15 text-[#00B4D8] hover:bg-[#00B4D8]/25 cursor-pointer"
+                                              title="Edit Tambahan Budget"
+                                            >
+                                              <Pencil className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                          {onDeleteTopUpEntry && (
+                                            <button
+                                              type="button"
+                                              data-testid={`delete-topup-btn-${row.topUpEntry.id}`}
+                                              onClick={() =>
+                                                void handleConfirmDeleteTopUp(
+                                                  row.topUpEntry!
+                                                )
+                                              }
+                                              className="p-1 rounded bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                                              title="Hapus Tambahan Budget"
+                                            >
+                                              <Trash2 className="w-3 h-3" />
+                                            </button>
+                                          )}
+                                        </span>
+                                      )}
+                                  </div>
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-400 whitespace-nowrap">
+                                  {row.masuk !== null ? formatIDR(row.masuk) : '-'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-semibold text-rose-400 whitespace-nowrap">
+                                  {row.keluar !== null ? formatIDR(row.keluar) : '-'}
+                                </td>
+                                <td className="py-2 px-3 text-right font-mono font-bold whitespace-nowrap">
+                                  {formatIDR(row.saldo)}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                          <tfoot>
+                            <tr
+                              className={`border-t-2 border-[#00B4D8]/40 font-bold ${
+                                isDark ? 'bg-slate-950/80' : 'bg-slate-100'
+                              }`}
+                            >
+                              <td colSpan={2} className="py-3 px-3 uppercase tracking-wide">
+                                TOTAL
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-emerald-400 whitespace-nowrap">
+                                {formatIDR(summary.approvedBudget)}
+                              </td>
+                              <td className="py-3 px-3 text-right font-mono text-rose-400 whitespace-nowrap">
+                                {formatIDR(summary.totalSpent)}
+                              </td>
+                              <td
+                                className={`py-3 px-3 text-right font-mono whitespace-nowrap ${
+                                  finalSaldo < 0 ? 'text-rose-400' : 'text-[#00B4D8]'
+                                }`}
+                              >
+                                {formatIDR(finalSaldo)}
+                              </td>
+                            </tr>
+                          </tfoot>
+                        </table>
+                      </div>
+                    </div>
+                  );
+                })()}
+                </div>
+              </div>
             </div>
           )}
         </>
@@ -1751,6 +2027,11 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                   onChange={(e) => setEditDate(e.target.value)}
                   className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                 />
+                {editDate && (
+                  <p className="text-[10px] font-medium text-[#00B4D8] mt-1">
+                    {formatIndonesianDateWithDay(editDate, 'full')}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block text-xs font-semibold mb-1">
@@ -1761,7 +2042,7 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
                   inputMode="numeric"
                   required
                   value={editAmount}
-                  onChange={(e) => setEditAmount(e.target.value)}
+                  onChange={(e) => setEditAmount(formatThousandsWithDots(e.target.value))}
                   className={`w-full px-3 py-2 rounded-lg text-xs font-mono border ${inputCls}`}
                 />
               </div>
@@ -1872,13 +2153,14 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
               <input
                 id="pc-topup-amount-input"
                 data-testid="pc-topup-amount-input"
-                type="number"
-                min={1}
-                step={1000}
+                type="text"
+                inputMode="numeric"
                 required
                 value={topUpAmountInput}
-                onChange={(e) => setTopUpAmountInput(e.target.value)}
-                placeholder="Contoh: 1000000"
+                onChange={(e) =>
+                  setTopUpAmountInput(formatThousandsWithDots(e.target.value))
+                }
+                placeholder="Contoh: 3.100.000"
                 className={`w-full px-3 py-2.5 rounded-lg text-xs font-mono border ${inputCls}`}
               />
               {parseIdrCurrencyAmount(topUpAmountInput) > 0 && (
@@ -1939,74 +2221,128 @@ export const PettyCashTab: React.FC<PettyCashTabProps> = ({
         </div>
       )}
 
-      {/* In-App Receipt Camera Modal Fallback */}
-      {isInAppCameraOpen && (
+      {/* Inline Top-Up Success Banner */}
+      {topUpSuccessMsg && (
         <div
-          data-testid="inapp-receipt-camera-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-sm p-4"
+          data-testid="petty-cash-topup-success-banner"
+          className="p-3 rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-400 text-xs flex items-center justify-between gap-2"
         >
-          <div className={`w-full max-w-lg rounded-2xl border p-4 space-y-3 shadow-2xl ${surfaceCard}`}>
-            <div className="flex items-center justify-between">
-              <div>
-                <span className="text-[10px] font-mono uppercase tracking-wider text-[#00B4D8]">
-                  Kamera Struk In-App
-                </span>
-                <h3 className="text-sm font-bold">
-                  Arahkan Kamera ke Struk Belanja
+          <div className="flex items-center gap-2 min-w-0">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{topUpSuccessMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTopUpSuccessMsg('')}
+            className="p-1 rounded-lg hover:bg-emerald-500/20 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Modal: Edit Riwayat Tambahan Budget */}
+      {editingTopUpEntry && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="edit-topup-budget-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleSaveEditedTopUp}
+            className={`w-[calc(100vw-2rem)] sm:w-full max-w-md rounded-3xl p-5 space-y-4 border shadow-2xl ${surfaceCard}`}
+          >
+            <div className="flex items-center justify-between border-b border-slate-700/40 pb-3">
+              <div className="flex items-center gap-2 text-[#00B4D8]">
+                <Pencil className="w-4 h-4" />
+                <h3 className="text-base font-bold font-display">
+                  Edit Riwayat Tambah Budget
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={handleCloseInAppCamera}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                onClick={() => setEditingTopUpEntry(null)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="relative rounded-xl overflow-hidden bg-black aspect-[3/4] sm:aspect-video flex items-center justify-center">
-              <video
-                ref={cameraVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover"
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Nominal Tambahan Budget (IDR) *
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                required
+                value={editTopUpAmount}
+                onChange={(e) =>
+                  setEditTopUpAmount(formatThousandsWithDots(e.target.value))
+                }
+                placeholder="Contoh: 1.500.000"
+                className={`w-full px-3 py-2.5 rounded-xl text-xs font-mono border ${inputCls}`}
               />
-              {isCameraStarting && (
-                <div className="absolute inset-0 flex items-center justify-center bg-slate-950/70 text-xs text-slate-200">
-                  Membuka kamera belakang...
-                </div>
+            </div>
+
+            <div className="min-w-0 overflow-hidden">
+              <label className="block text-xs font-semibold mb-1">
+                Tanggal *
+              </label>
+              <input
+                type="date"
+                required
+                value={editTopUpDate}
+                onChange={(e) => setEditTopUpDate(e.target.value)}
+                className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2.5 rounded-xl text-xs font-mono border ${inputCls}`}
+              />
+              {editTopUpDate && (
+                <p className="text-[10px] font-medium text-[#00B4D8] mt-1">
+                  {formatIndonesianDateWithDay(editTopUpDate, 'full')}
+                </p>
               )}
             </div>
 
-            {inAppCameraError && (
-              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-lg px-3 py-2">
-                {inAppCameraError}
+            <div>
+              <label className="block text-xs font-semibold mb-1">
+                Catatan / Keterangan
+              </label>
+              <input
+                type="text"
+                value={editTopUpNote}
+                onChange={(e) => setEditTopUpNote(e.target.value)}
+                placeholder="Keterangan tambahan dana..."
+                className={`w-full px-3 py-2.5 rounded-xl text-xs border ${inputCls}`}
+              />
+            </div>
+
+            {editTopUpError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                {editTopUpError}
               </p>
             )}
 
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex items-center justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={handleCloseInAppCamera}
+                onClick={() => setEditingTopUpEntry(null)}
                 className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
               >
-                Tutup
+                Batal
               </button>
               <button
-                type="button"
-                disabled={isCameraStarting || Boolean(inAppCameraError)}
-                onClick={() => void handleCaptureFromInAppCamera()}
-                data-testid="capture-inapp-receipt-btn"
-                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                type="submit"
+                disabled={isSavingTopUpEdit}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-50 cursor-pointer"
               >
-                <Camera className="w-4 h-4" />
-                <span>Ambil Foto &amp; Scan OCR</span>
+                {isSavingTopUpEdit ? 'Menyimpan...' : 'Simpan Perubahan'}
               </button>
             </div>
-          </div>
+          </form>
         </div>
       )}
+
     </div>
   );
 };

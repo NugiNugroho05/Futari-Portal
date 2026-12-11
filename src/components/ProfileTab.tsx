@@ -19,7 +19,6 @@ import {
   KeyRound,
   Camera,
   Save,
-  Lock,
   AlertTriangle,
   RefreshCw,
   Eye,
@@ -28,6 +27,7 @@ import {
   RotateCcw,
   Bell,
   BellRing,
+  ChevronDown,
 } from 'lucide-react';
 import {
   getNotificationPermissionStatus,
@@ -94,14 +94,6 @@ const HAIR_COLOR_PRESETS = [
   { label: 'Silver Ash', hex: '#64748b' },
   { label: 'Golden Blonde', hex: '#ca8a04' },
 ];
-
-const OUTFIT_TYPE_LABELS: Record<AvatarOutfitType, string> = {
-  short_sleeve: 'Kaos Lengan Pendek',
-  formal_shirt: 'Kemeja Formal (Kerah & Kancing)',
-  striped_shirt: 'Kemeja Bergaris (Striped Shirt)',
-  long_sleeve: 'Lengan Panjang',
-  polkadot_purple: 'Baju Polkadot Lengan Panjang (Polkadot Ungu · Eksklusif)',
-};
 
 const MALE_HAIR_OPTIONS: Array<{ value: AvatarHairStyle; label: string }> = [
   { value: 'short', label: 'Short Crop (Pendek Rapi)' },
@@ -364,6 +356,9 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
   const [saveProfileError, setSaveProfileError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
+  const [isSavingAvatar, setIsSavingAvatar] = useState<boolean>(false);
+  const [isTeamMembersExpanded, setIsTeamMembersExpanded] =
+    useState<boolean>(false);
   const [notifPermission, setNotifPermission] = useState(
     () => getNotificationPermissionStatus()
   );
@@ -816,6 +811,50 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
         branch: isJawaRoomName(editRoomName) ? 'Jawa' : 'JKT',
         avatarColor: editAvatarColor,
         photoUrl: editPhotoUrl.trim() || undefined,
+      });
+
+      isDirtyRef.current = false;
+      setIsDirty(false);
+      hydratedSignatureRef.current = null;
+      setResolvedSupervisorName(
+        resolvedSupervisorDisplay || currentUser.supervisor
+      );
+      setSaveFeedback(
+        `Profil (${
+          editName.trim() || currentUser.name
+        } · Ruangan: ${formatRoomDisplayName(
+          editRoomName
+        )}) berhasil disimpan ke Supabase dan langsung disinkronkan!`
+      );
+    } catch (err: any) {
+      setSaveProfileError(
+        err?.message ||
+          'Gagal menyimpan perubahan profil ke Supabase. Silakan coba lagi.'
+      );
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
+  const handleSave3DAvatar = async () => {
+    if (!onUpdateOwnProfile || isSavingAvatar) return;
+
+    setSaveFeedback(null);
+    setSaveProfileError(null);
+
+    if (
+      outfitType === 'polkadot_purple' &&
+      !isHildaExclusiveAccount(currentUser)
+    ) {
+      setSaveProfileError(
+        'Baju Polkadot Lengan Panjang Ungu bersifat eksklusif khusus akun Ibu Hilda.'
+      );
+      return;
+    }
+
+    setIsSavingAvatar(true);
+    try {
+      await onUpdateOwnProfile({
         avatar3DConfig: {
           gender,
           shirtColor:
@@ -831,23 +870,16 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       isDirtyRef.current = false;
       setIsDirty(false);
       hydratedSignatureRef.current = null;
-      setResolvedSupervisorName(
-        resolvedSupervisorDisplay || currentUser.supervisor
-      );
       setSaveFeedback(
-        `Profil & 3D Avatar (${
-          editName.trim() || currentUser.name
-        } · Ruangan: ${formatRoomDisplayName(
-          editRoomName
-        )}) berhasil disimpan ke database Supabase dan langsung disinkronkan ke 3D Virtual Office!`
+        'Pengaturan 3D Avatar berhasil disimpan ke Supabase dan langsung disinkronkan ke 3D Virtual Office!'
       );
     } catch (err: any) {
       setSaveProfileError(
         err?.message ||
-          'Gagal menyimpan perubahan profil ke Supabase. Silakan coba lagi.'
+          'Gagal menyimpan 3D Avatar ke Supabase. Silakan coba lagi.'
       );
     } finally {
-      setIsSavingProfile(false);
+      setIsSavingAvatar(false);
     }
   };
 
@@ -1012,7 +1044,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
       {/* Main Profile Hero Card */}
       <div
         data-testid="employee-profile-card"
-        className={`p-3.5 sm:p-5 md:p-8 rounded-2xl border ${surfaceCard}`}
+        className={`p-4 sm:p-5 md:p-7 rounded-3xl border ${surfaceCard}`}
       >
         {/* Compact Horizontal Header on Mobile (< 768px), Spacious Split Header on Desktop (>= 768px) */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 md:gap-6 pb-3.5 md:pb-6 border-b border-slate-700/30">
@@ -1140,10 +1172,10 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
         </div>
 
-        {/* 6 Mandatory Profile Attributes Grid (Compact 2-Column Grid on Mobile < 768px, 3-Column on Desktop) */}
-        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2 md:gap-4 mt-3.5 md:mt-6">
+        {/* 6 Mandatory Profile Attributes Grid (Apple Bento Grid 2-Col Mobile, 3-Col Desktop) */}
+        <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3 mt-4 md:mt-6">
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1157,7 +1189,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
 
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1171,7 +1203,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
 
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1188,7 +1220,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
 
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1205,7 +1237,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
 
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1222,7 +1254,7 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
           </div>
 
           <div
-            className={`p-2.5 md:p-4 rounded-xl border ${
+            className={`p-3 sm:p-4 rounded-3xl border min-w-0 ${
               isDark ? 'bg-slate-950/60 border-slate-800' : 'bg-slate-50 border-slate-200'
             }`}
           >
@@ -1230,23 +1262,22 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               <Clock className="w-3 h-3 md:w-4 md:h-4 shrink-0" />
               <span className="truncate">Rekap Kehadiran</span>
             </div>
-            <p className="text-xs md:text-base font-bold font-mono mt-1 md:mt-1.5 leading-snug">
+            <p className="text-xs md:text-base font-bold font-mono mt-1 md:mt-1.5 leading-snug break-words">
               Telat: {currentUser.lateMinutesMonth} Menit
             </p>
           </div>
         </div>
+      </div>
 
-        {/* =================================================================
-            UPDATE PROFILE & 3D AVATAR CUSTOMIZATION STUDIO
-           ================================================================= */}
-        <form
-          ref={formRef}
-          onSubmit={handleSaveSelfServiceProfile}
-          data-testid="self-service-profile-form"
-          className={`mt-4 md:mt-6 p-3.5 sm:p-5 md:p-6 rounded-2xl border-2 border-[#00B4D8]/40 ${
-            isDark ? 'bg-slate-950/85' : 'bg-slate-50'
-          } space-y-3.5 md:space-y-5`}
-        >
+      {/* =================================================================
+          KARTU 1: UPDATE PROFILE (KHUSUS DATA AKUN + TOMBOL SAVE PROFILE)
+         ================================================================= */}
+      <form
+        ref={formRef}
+        onSubmit={handleSaveSelfServiceProfile}
+        data-testid="self-service-profile-form"
+        className={`p-4 sm:p-5 md:p-6 rounded-3xl border ${surfaceCard} space-y-4`}
+      >
           <div className="flex flex-row items-center justify-between gap-2 pb-2.5 md:pb-3 border-b border-slate-700/30">
             <div className="flex items-center gap-2 text-[#00B4D8] min-w-0">
               <Edit3 className="w-4 h-4 shrink-0" />
@@ -1435,31 +1466,42 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               </div>
             </div>
           </div>
+        </form>
 
-          {/* ===============================================================
-              BOTTOM SPACIOUS CARD: 3D AVATAR SETTINGS (COMPACT MOBILE / 2-COL DESKTOP)
-             =============================================================== */}
-          <div
-            data-testid="avatar-3d-customization-panel"
-            className={`mt-3.5 md:mt-6 p-3 sm:p-5 md:p-6 rounded-2xl border ${
-              isDark
-                ? 'bg-slate-900/90 border-slate-800'
-                : 'bg-white border-slate-200'
-            } space-y-3 md:space-y-5`}
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 md:pb-3 border-b border-slate-700/30">
-              <div className="flex items-center gap-2 text-[#00B4D8]">
-                <Sparkles className="w-4 h-4" />
-                <h4 className="text-xs md:text-sm font-bold uppercase tracking-wider font-display">
-                  3D Avatar Settings
-                </h4>
-              </div>
-              {isDirty && (
-                <span className="text-[10px] font-mono text-amber-300">
-                  Belum disimpan
-                </span>
-              )}
+        {/* ===============================================================
+            KARTU 2: 3D AVATAR SETTINGS (TERPISAH + TOMBOL SAVE 3D AVATAR)
+           =============================================================== */}
+        <div
+          data-testid="avatar-3d-customization-panel"
+          className={`p-4 sm:p-5 md:p-6 rounded-3xl border ${surfaceCard} space-y-4`}
+        >
+          <div className="flex flex-row items-center justify-between gap-2 pb-2.5 md:pb-3 border-b border-slate-700/30">
+            <div className="flex items-center gap-2 text-[#00B4D8] min-w-0">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <h4 className="text-sm md:text-base font-bold font-display truncate">
+                3D Avatar Settings
+              </h4>
             </div>
+            <button
+              type="button"
+              data-testid="save-3d-avatar-btn"
+              disabled={isSavingAvatar}
+              onClick={handleSave3DAvatar}
+              className="px-3.5 md:px-4 py-1.5 md:py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 disabled:opacity-60 flex items-center gap-1.5 md:gap-2 shadow-md cursor-pointer shrink-0"
+            >
+              {isSavingAvatar ? (
+                <>
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  <span>Menyimpan...</span>
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" />
+                  <span>Save 3D Avatar</span>
+                </>
+              )}
+            </button>
+          </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-6 items-stretch">
               {/* Left 5 Cols: Real-Time 3D Avatar Preview */}
@@ -1724,82 +1766,101 @@ export const ProfileTab: React.FC<ProfileTabProps> = ({
               </div>
             </div>
           </div>
-        </form>
 
-        {/* Organizational Hierarchy Display: Direct Supervisor & Team Members (Direct Reports) */}
+        {/* Organizational Hierarchy Display: Collapsible Team Members */}
         <div
           data-testid="profile-direct-reports-section"
-          className={`mt-4 md:mt-6 p-3.5 md:p-5 rounded-xl border ${
-            isDark
-              ? 'bg-slate-950/80 border-slate-800'
-              : 'bg-slate-50 border-slate-200'
-          }`}
+          className={`rounded-3xl border overflow-hidden ${surfaceCard}`}
         >
-          <div className="flex flex-row items-center justify-between gap-2 pb-2.5 md:pb-3 border-b border-slate-700/30">
-            <div className="flex items-center gap-2">
-              <Users className="w-4 h-4 text-[#00B4D8]" />
-              <h3 className="text-xs md:text-sm font-bold font-display">
-                Team Members:
+          <button
+            type="button"
+            aria-expanded={isTeamMembersExpanded}
+            onClick={() => setIsTeamMembersExpanded((prev) => !prev)}
+            className={`w-full p-4 md:p-5 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+              isDark ? 'hover:bg-slate-800/35' : 'hover:bg-slate-50/90'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              <Users className="w-4 h-4 text-[#00B4D8] shrink-0" />
+              <h3 className="text-xs md:text-sm font-bold font-display truncate">
+                Team Members
               </h3>
-              <span className="px-2 py-0.5 rounded-md text-[10px] md:text-[11px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8]">
+              <span className="px-2 py-0.5 rounded-full text-[10px] md:text-[11px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] shrink-0">
                 {directReports.length} Personel
               </span>
             </div>
-          </div>
+            <ChevronDown
+              className={`w-4 h-4 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isTeamMembersExpanded ? 'rotate-180' : ''
+              }`}
+            />
+          </button>
 
-          {directReports.length > 0 ? (
-            <div className="mt-2.5 md:mt-3 space-y-2.5 md:space-y-3">
-              <p
-                data-testid="profile-direct-reports-names"
-                className={`text-[11px] md:text-xs ${mutedText}`}
+          <div
+            className="liquid-accordion-grid"
+            data-open={isTeamMembersExpanded ? 'true' : 'false'}
+          >
+            <div className="liquid-accordion-inner">
+              <div
+                className={`px-4 pb-4 pt-3 md:px-5 md:pb-5 border-t ${
+                  isDark ? 'border-slate-800/80' : 'border-slate-200/80'
+                }`}
               >
-                Anggota tim langsung di bawah supervisi{' '}
-                <strong className="text-[#00B4D8]">{currentUser.name}</strong>:{' '}
-                <span className="font-semibold text-emerald-400">
-                  {directReports.map((m) => m.name).join(', ')}
-                </span>
-              </p>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 md:gap-2.5">
-                {directReports.map((member) => (
-                  <div
-                    key={member.staffId}
-                    data-testid={`direct-report-item-${member.staffId}`}
-                    className={`p-2.5 md:p-3 rounded-xl border text-left transition-all flex items-center gap-2.5 md:gap-3 ${
-                      isDark
-                        ? 'bg-slate-900 border-slate-800'
-                        : 'bg-white border-slate-200'
-                    }`}
-                  >
-                    <div
-                      className="w-8 h-8 md:w-9 md:h-9 rounded-lg flex items-center justify-center text-xs font-bold text-white shrink-0"
-                      style={{ backgroundColor: member.avatarColor }}
+                {directReports.length > 0 ? (
+                  <div className="space-y-3">
+                    <p
+                      data-testid="profile-direct-reports-names"
+                      className={`text-[11px] md:text-xs ${mutedText}`}
                     >
-                      {member.initials}
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs font-bold truncate">{member.name}</p>
-                      <p className={`text-[11px] truncate ${mutedText}`}>
-                        {member.role} · {formatBranchDisplay(member.branch)}
-                      </p>
-                      <p className="text-[10px] font-mono text-emerald-400 truncate">
-                        Status: {member.workMode} ({member.checkInTime} WIB)
-                      </p>
+                      Anggota tim langsung di bawah supervisi{' '}
+                      <strong className="text-[#00B4D8]">{currentUser.name}</strong>:{' '}
+                      <span className="font-semibold text-emerald-400">
+                        {directReports.map((m) => m.name).join(', ')}
+                      </span>
+                    </p>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                      {directReports.map((member) => (
+                        <div
+                          key={member.staffId}
+                          data-testid={`direct-report-item-${member.staffId}`}
+                          className={`p-3 rounded-2xl border text-left flex items-center gap-2.5 ${
+                            isDark
+                              ? 'bg-slate-950/75 border-slate-800'
+                              : 'bg-slate-50 border-slate-200'
+                          }`}
+                        >
+                          <div
+                            className="w-9 h-9 rounded-xl flex items-center justify-center text-xs font-bold text-white shrink-0"
+                            style={{ backgroundColor: member.avatarColor }}
+                          >
+                            {member.initials}
+                          </div>
+                          <div className="min-w-0">
+                            <p className="text-xs font-bold truncate">{member.name}</p>
+                            <p className={`text-[11px] truncate ${mutedText}`}>
+                              {member.role} · {formatBranchDisplay(member.branch)}
+                            </p>
+                            <p className="text-[10px] font-mono text-emerald-400 truncate">
+                              Status: {member.workMode} ({member.checkInTime} WIB)
+                            </p>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </div>
-                ))}
+                ) : (
+                  <p
+                    data-testid="profile-no-direct-reports"
+                    className={`text-[11px] md:text-xs font-mono ${mutedText}`}
+                  >
+                    Tidak ada personel yang melapor langsung ke {currentUser.name} (Individual Contributor).
+                  </p>
+                )}
               </div>
             </div>
-          ) : (
-            <p
-              data-testid="profile-no-direct-reports"
-              className={`text-[11px] md:text-xs mt-2.5 md:mt-3 font-mono ${mutedText}`}
-            >
-              Tidak ada personel yang melapor langsung ke {currentUser.name} (Individual Contributor).
-            </p>
-          )}
+          </div>
         </div>
-      </div>
 
       {/* Floating / Sticky Save Bar when there are unsaved draft changes (ideal for Mobile & quick access) */}
       <AnimatePresence>

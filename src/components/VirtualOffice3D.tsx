@@ -32,7 +32,6 @@ import {
   SupabasePersonnelRow,
   resolveIndividualBreakStatus,
   DINING_HALL_LAYOUT,
-  DINING_SEAT_CAPACITY,
   SMOKING_SLOT_CAPACITY,
   getDiningRowForZ,
   getDiningSeatSpecBySlot,
@@ -45,7 +44,6 @@ import {
 import { supabase } from '../supabaseClient';
 import {
   RotateCcw,
-  Sparkles,
   MapPin,
   Clock,
   CheckCircle2,
@@ -58,7 +56,6 @@ import {
   Moon,
   Sunrise,
   Laptop,
-  DoorOpen,
 } from 'lucide-react';
 
 interface VirtualOffice3DProps {

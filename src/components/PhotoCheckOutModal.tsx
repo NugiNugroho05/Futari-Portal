@@ -4,7 +4,6 @@ import {
   MapPin,
   Clock,
   RefreshCw,
-  Upload,
   LogOut,
   X,
   AlertTriangle,
@@ -1110,15 +1109,17 @@ export const PhotoCheckOutModal: React.FC<PhotoCheckOutModalProps> = ({
                 )}
               </button>
 
-              <button
-                type="button"
-                disabled={!isGpsLocked || isSubmitting}
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5"
-              >
-                <Upload className="w-3.5 h-3.5 text-[#00B4D8]" />
-                <span>Kamera HP / Galeri</span>
-              </button>
+              {cameraError && !capturedDataUrl && (
+                <button
+                  type="button"
+                  disabled={!isGpsLocked || isSubmitting}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl text-[11px] font-semibold bg-slate-800 text-slate-200 hover:bg-slate-700 border border-slate-700 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Camera className="w-3.5 h-3.5 text-[#00B4D8]" />
+                  <span>Buka Kamera Depan HP</span>
+                </button>
+              )}
             </div>
             <span className="text-[11px] font-semibold text-slate-300 text-center">
               {capturedDataUrl

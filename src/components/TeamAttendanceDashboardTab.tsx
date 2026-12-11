@@ -5,14 +5,12 @@ import {
   FileDown,
   FileSpreadsheet,
   Clock,
-  ShieldCheck,
   Search,
   CheckCircle2,
   Building2,
   MapPin,
   Sparkles,
   X,
-  Printer,
   Calendar,
   RefreshCw,
   ChevronDown,
@@ -35,7 +33,6 @@ import {
   recalculateAttendanceRecordMetrics,
   OVERTIME_RULE_LABEL,
   LATE_RULE_SUBTEXT,
-  formatIDR,
   formatRoomDisplayName,
   getGlassSurfaceClasses,
   COMPANY_DIVISIONS,
@@ -92,6 +89,13 @@ interface TeamAttendanceDashboardTabProps {
     decision: 'APPROVED' | 'REJECTED',
     reviewNote?: string
   ) => Promise<void>;
+  onSupervisorReviewLeaveRequest?: (
+    leaveId: string,
+    decision: 'approved' | 'rejected',
+    reviewNote?: string
+  ) => Promise<void>;
+  onDeleteLeaveRequest?: (leaveId: string) => Promise<void>;
+  onVerifySickDoctorNote?: (leaveId: string) => Promise<void>;
 }
 
 export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProps> = ({
@@ -115,8 +119,13 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
   leaveRecords = [],
   calendarEvents = [],
   onReviewLeaveRequest,
+  onSupervisorReviewLeaveRequest,
+  onDeleteLeaveRequest,
+  onVerifySickDoctorNote,
 }) => {
+  const [selectedTeamFilter, setSelectedTeamFilter] = useState<string>('ALL');
   const [selectedDivision, setSelectedDivision] = useState<string>('ALL');
+  const [selectedRoleFilter, setSelectedRoleFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [modeFilter, setModeFilter] = useState<'ALL' | 'WFO' | 'WFE' | 'OFFLINE'>('ALL');
   const [selectedDetailMember, setSelectedDetailMember] = useState<StaffMemberRecord | null>(null);
@@ -230,13 +239,49 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
     [currentUser, staffList]
   );
 
+  const teamSupervisorOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    visibleTeamMembers.forEach((m) => {
+      const supLabel = (m.supervisor || '').trim();
+      const supEmail = (m.supervisor_email || '').trim().toLowerCase();
+      if (!supLabel || supLabel === '-' || supLabel.toLowerCase() === 'unassigned') return;
+      const key = supEmail || supLabel.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, supLabel);
+      }
+    });
+    return Array.from(map.entries()).map(([key, label]) => ({ key, label }));
+  }, [visibleTeamMembers]);
+
+  const roleFilterOptions = useMemo(() => {
+    const set = new Set<string>();
+    visibleTeamMembers.forEach((m) => {
+      const r = (m.role || '').trim();
+      if (r && r !== '-') set.add(r);
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [visibleTeamMembers]);
+
   const filteredMembers = useMemo(() => {
     return visibleTeamMembers.filter((member) => {
+      if (selectedTeamFilter !== 'ALL') {
+        const supEmail = (member.supervisor_email || '').trim().toLowerCase();
+        const supLabel = (member.supervisor || '').trim().toLowerCase();
+        if (supEmail !== selectedTeamFilter && supLabel !== selectedTeamFilter) {
+          return false;
+        }
+      }
       if (selectedDivision !== 'ALL') {
         const memDiv = (member.division || '').toLowerCase().trim();
         const memDivLabel = (member.divisionLabel || '').toLowerCase().trim();
         const selDiv = selectedDivision.toLowerCase().trim();
         if (memDiv !== selDiv && memDivLabel !== selDiv) {
+          return false;
+        }
+      }
+      if (selectedRoleFilter !== 'ALL') {
+        const memRole = (member.role || '').trim().toLowerCase();
+        if (memRole !== selectedRoleFilter.toLowerCase().trim()) {
           return false;
         }
       }
@@ -252,7 +297,14 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
         member.supervisor.toLowerCase().includes(q)
       );
     });
-  }, [visibleTeamMembers, selectedDivision, modeFilter, searchQuery]);
+  }, [
+    visibleTeamMembers,
+    selectedTeamFilter,
+    selectedDivision,
+    selectedRoleFilter,
+    modeFilter,
+    searchQuery,
+  ]);
 
   const todayIsoKey = useMemo(() => toJakartaDateKey(new Date()), []);
 
@@ -553,133 +605,175 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
           </div>
         )}
 
-        {/* Dynamic KPI Strip (Compact 2x2 Grid on Mobile < 768px, 4-Column on Desktop) */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3 mt-3.5 md:mt-5 pt-3 md:pt-4 border-t border-slate-700/40">
-          <div className="p-2.5 md:p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0">
+        {/* Dynamic Apple Bento KPI Strip */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-4 border-t border-slate-700/40">
+          <div className="p-4 rounded-3xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0 liquid-card-hover">
             <div className="min-w-0">
-              <p className="text-[10px] md:text-[11px] text-slate-400 truncate">Personel Tercakup</p>
+              <p className="text-xs font-semibold text-slate-400 truncate">Personel Tercakup</p>
               <p
                 data-testid="team-dashboard-visible-count"
-                className="text-base md:text-lg font-bold font-mono text-white mt-0.5 tabular-nums truncate"
+                className="text-xl font-bold font-mono text-white mt-1.5 tabular-nums truncate"
               >
                 {filteredMembers.length} Org
               </p>
-              <p className="text-[10px] md:text-[11px] font-mono text-[#00B4D8] truncate">
-                {wfoCount} WFO · {wfeCount} WFE
-              </p>
             </div>
-            <Users className="w-4 h-4 md:w-5 md:h-5 text-[#00B4D8] shrink-0" />
+            <Users className="w-5 h-5 text-[#00B4D8] shrink-0" />
           </div>
 
-          <div className="p-2.5 md:p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0">
+          <div className="p-4 rounded-3xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0 liquid-card-hover">
             <div className="min-w-0">
-              <p className="text-[10px] md:text-[11px] text-slate-400 truncate">
+              <p className="text-xs font-semibold text-slate-400 truncate">
                 Total Jam Kerja
               </p>
               <p
                 data-testid="team-dashboard-regular-hours"
-                className="text-base md:text-lg font-bold font-mono text-[#00B4D8] mt-0.5 tabular-nums truncate"
+                className="text-xl font-bold font-mono text-[#00B4D8] mt-1.5 tabular-nums truncate"
               >
                 {exportTotals.totalRegularWorkingHours} Jam
               </p>
-              <p className="text-[10px] font-mono text-slate-400 truncate">
-                Reguler (&lt;20:00 / Wknd &lt;17:00)
-              </p>
             </div>
-            <Clock className="w-4 h-4 md:w-5 md:h-5 text-[#00B4D8] shrink-0" />
+            <Clock className="w-5 h-5 text-[#00B4D8] shrink-0" />
           </div>
 
-          <div className="p-2.5 md:p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0">
+          <div className="p-4 rounded-3xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0 liquid-card-hover">
             <div className="min-w-0">
-              <p className="text-[10px] md:text-[11px] text-slate-400 truncate" title={OVERTIME_RULE_LABEL}>
+              <p className="text-xs font-semibold text-slate-400 truncate" title={OVERTIME_RULE_LABEL}>
                 {OVERTIME_RULE_LABEL}
               </p>
               <p
                 data-testid="team-dashboard-overtime-hours"
-                className="text-base md:text-lg font-bold font-mono text-emerald-400 mt-0.5 tabular-nums truncate"
+                className="text-xl font-bold font-mono text-emerald-400 mt-1.5 tabular-nums truncate"
               >
                 {exportTotals.totalOvertimeHours} Jam
               </p>
-              <p
-                title="Weekday >=20:00 · Weekend >=17:00"
-                className="text-[10px] font-mono text-emerald-400 truncate"
-              >
-                Weekday &gt;=20:00 · Weekend &gt;=17:00
-              </p>
             </div>
-            <Sparkles className="w-4 h-4 md:w-5 md:h-5 text-emerald-400 shrink-0" />
+            <Sparkles className="w-5 h-5 text-emerald-400 shrink-0" />
           </div>
 
-          <div className="p-2.5 md:p-3.5 rounded-xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0">
+          <div className="p-4 rounded-3xl bg-slate-950/60 border border-slate-800/90 flex items-center justify-between gap-2 min-w-0 liquid-card-hover">
             <div className="min-w-0">
-              <p className="text-[10px] md:text-[11px] text-slate-400 truncate">Keterlambatan Tim</p>
+              <p className="text-xs font-semibold text-slate-400 truncate">Keterlambatan Tim</p>
               <p
                 data-testid="team-dashboard-late-minutes"
-                className="text-base md:text-lg font-bold font-mono text-amber-400 mt-0.5 tabular-nums truncate"
+                className="text-xl font-bold font-mono text-amber-400 mt-1.5 tabular-nums truncate"
               >
                 {exportTotals.totalLateMinutes} Menit
               </p>
-              <p
-                title={LATE_RULE_SUBTEXT}
-                className="text-[10px] font-mono text-slate-400 truncate"
-              >
-                {LATE_RULE_SUBTEXT}
-              </p>
             </div>
-            <CheckCircle2 className="w-4 h-4 md:w-5 md:h-5 text-amber-400 shrink-0" />
+            <CheckCircle2 className="w-5 h-5 text-amber-400 shrink-0" />
           </div>
         </div>
       </div>
 
-      {/* Exclusive Leave Approval Panel ONLY for Pak Rio & Ibu Hilda (Executive) */}
+      {/* Leave Approval & HRD/Executive Monthly Monitoring Panel */}
       {onReviewLeaveRequest && (
         <LeaveApprovalPanel
           currentUser={currentUser}
           staffList={staffList}
           leaves={leaveRecords}
           onReviewLeaveRequest={onReviewLeaveRequest}
+          onSupervisorReviewLeaveRequest={onSupervisorReviewLeaveRequest}
+          onDeleteLeaveRequest={onDeleteLeaveRequest}
+          onVerifySickDoctorNote={onVerifySickDoctorNote}
           isDark={isDark}
         />
       )}
 
-      {/* Filter Bar & Team Roster / Attendance Table */}
-      <div className={`p-3.5 sm:p-5 md:p-6 rounded-2xl ${surfaceCard} space-y-3 md:space-y-4`}>
-        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label
-              htmlFor="team-division-selector"
-              className="text-xs font-semibold text-[#00B4D8]"
-            >
-              Filter Divisi:
-            </label>
+      {/* Filter Bar (Team/Supervisor, Divisi, Role Jabatan, Kehadiran, Search) & Team Roster Table */}
+      <div className={`p-3.5 sm:p-5 md:p-6 rounded-3xl ${surfaceCard} space-y-3 md:space-y-4`}>
+        <div className="flex flex-col gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {/* 1. Filter per Team (Supervisor) */}
             <select
-              id="team-division-selector"
-              data-testid="team-dashboard-division-select"
-              value={selectedDivision}
-              onChange={(e) => setSelectedDivision(e.target.value)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+              id="team-supervisor-selector"
+              data-testid="team-dashboard-supervisor-select"
+              aria-label="Filter per Team (Supervisor)"
+              value={selectedTeamFilter}
+              onChange={(e) => setSelectedTeamFilter(e.target.value)}
+              className={`px-3 py-2 rounded-xl text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
                 isDark
                   ? 'bg-slate-950 border-slate-700 text-white'
                   : 'bg-white border-slate-300 text-slate-900'
               }`}
             >
-              <option value="ALL">Show All ({visibleTeamMembers.length} Personel)</option>
-              {COMPANY_DIVISIONS.map((div) => (
-                <option key={div} value={div}>
-                  {div}
+              <option value="ALL">Semua Team ({visibleTeamMembers.length})</option>
+              {teamSupervisorOptions.map((opt) => (
+                <option key={opt.key} value={opt.key}>
+                  Team: {opt.label}
                 </option>
               ))}
             </select>
 
-            <div className="inline-flex rounded-lg border border-slate-700 p-0.5 bg-slate-950 text-xs font-mono">
+            {/* 2. Filter per Divisi */}
+            <select
+              id="team-division-selector"
+              data-testid="team-dashboard-division-select"
+              aria-label="Filter per Divisi"
+              value={selectedDivision}
+              onChange={(e) => setSelectedDivision(e.target.value)}
+              className={`px-3 py-2 rounded-xl text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                isDark
+                  ? 'bg-slate-950 border-slate-700 text-white'
+                  : 'bg-white border-slate-300 text-slate-900'
+              }`}
+            >
+              <option value="ALL">Semua Divisi</option>
+              {COMPANY_DIVISIONS.map((div) => (
+                <option key={div} value={div}>
+                  Divisi: {div}
+                </option>
+              ))}
+            </select>
+
+            {/* 3. Filter per Role Jabatan */}
+            <select
+              id="team-role-selector"
+              data-testid="team-dashboard-role-select"
+              aria-label="Filter per Role Jabatan"
+              value={selectedRoleFilter}
+              onChange={(e) => setSelectedRoleFilter(e.target.value)}
+              className={`px-3 py-2 rounded-xl text-xs font-medium border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                isDark
+                  ? 'bg-slate-950 border-slate-700 text-white'
+                  : 'bg-white border-slate-300 text-slate-900'
+              }`}
+            >
+              <option value="ALL">Semua Role Jabatan</option>
+              {roleFilterOptions.map((r) => (
+                <option key={r} value={r}>
+                  Role: {r}
+                </option>
+              ))}
+            </select>
+
+            {/* Search Input */}
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                aria-label="Cari Anggota Tim"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari nama, jabatan, atasan..."
+                className={`w-full pl-8 pr-3 py-2 rounded-xl text-xs border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-white border-slate-300 text-slate-900'
+                }`}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl border border-slate-700/70 p-0.5 bg-slate-950/90 text-xs font-mono">
               {(['ALL', 'WFO', 'WFE', 'OFFLINE'] as const).map((mode) => (
                 <button
                   key={mode}
                   type="button"
                   onClick={() => setModeFilter(mode)}
-                  className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors cursor-pointer ${
+                  className={`px-3 py-1 rounded-lg text-[11px] font-semibold liquid-spring cursor-pointer ${
                     modeFilter === mode
-                      ? 'bg-[#00B4D8] text-slate-950'
+                      ? 'bg-[#00B4D8] text-slate-950 shadow-sm'
                       : 'text-slate-400 hover:text-white'
                   }`}
                 >
@@ -687,27 +781,109 @@ export const TeamAttendanceDashboardTab: React.FC<TeamAttendanceDashboardTabProp
                 </button>
               ))}
             </div>
-          </div>
-
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              aria-label="Cari Anggota Tim"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama, jabatan, atasan..."
-              className={`pl-8 pr-3 py-1.5 rounded-xl text-xs border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
-                isDark
-                  ? 'bg-slate-950 border-slate-700 text-white'
-                  : 'bg-white border-slate-300 text-slate-900'
-              }`}
-            />
+            <span className={`text-[11px] font-mono ${mutedText}`}>
+              Menampilkan <strong>{filteredMembers.length}</strong> dari {visibleTeamMembers.length} personel
+            </span>
           </div>
         </div>
 
-        {/* Team Member Attendance & Overtime Breakdown Table */}
-        <div className="overflow-x-auto w-full rounded-xl border border-slate-800/80">
+        {/* Mobile Card List (< 768px) — Zero Horizontal Scroll */}
+        <div className="md:hidden space-y-2.5">
+          {filteredMembers.map((member) => {
+            const memberEmailLower = (member.email || '').trim().toLowerCase();
+            const memberLogs = exportableLogs
+              .filter(
+                (l) =>
+                  l.staffId === member.staffId ||
+                  (Boolean(memberEmailLower) &&
+                    (l.email || '').trim().toLowerCase() === memberEmailLower)
+              )
+              .map((l) => recalculateAttendanceRecordMetrics(l));
+            const latestLog = memberLogs[0];
+            const regHours = memberLogs.reduce(
+              (sum, l) =>
+                sum +
+                (typeof l.regularHours === 'number'
+                  ? l.regularHours
+                  : calculateRegularWorkingHours(l.checkInTime, l.checkOutTime, l.date)),
+              0
+            );
+            const otHours = memberLogs.reduce(
+              (sum, l) => sum + (Number(l.overtimeHours) || 0),
+              0
+            );
+            const periodLateMinutes = memberLogs.reduce(
+              (sum, l) => sum + (Number(l.lateMinutes) || 0),
+              0
+            );
+            return (
+              <div
+                key={`mob_team_${member.staffId}`}
+                onClick={() => setSelectedDetailMember(member)}
+                className={`p-3.5 rounded-2xl border space-y-2 text-xs cursor-pointer ${
+                  isDark
+                    ? 'bg-slate-950/75 border-slate-800'
+                    : 'bg-slate-50 border-slate-200'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold truncate">{member.name}</p>
+                    <p className={`text-[11px] truncate ${mutedText}`}>
+                      {member.role} · {member.divisionLabel}
+                    </p>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold shrink-0 ${
+                      member.workMode === 'WFO'
+                        ? 'bg-[#00B4D8]/20 text-[#00B4D8]'
+                        : member.workMode === 'WFE'
+                        ? 'bg-purple-500/20 text-purple-300'
+                        : 'bg-slate-700/60 text-slate-300'
+                    }`}
+                  >
+                    {member.workMode}
+                  </span>
+                </div>
+                <p className={`text-[11px] ${mutedText}`}>
+                  Supervisor: <strong>{member.supervisor || '-'}</strong>
+                </p>
+                <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-800/40 font-mono text-[11px]">
+                  <div>
+                    <span className={mutedText}>Kerja: </span>
+                    <strong className="text-[#00B4D8]">
+                      {Math.round(regHours * 10) / 10}j
+                    </strong>
+                  </div>
+                  <div>
+                    <span className={mutedText}>Lembur: </span>
+                    <strong className="text-emerald-400">
+                      {Math.round(otHours * 10) / 10}j
+                    </strong>
+                  </div>
+                  <div>
+                    <span className={mutedText}>Telat: </span>
+                    <strong
+                      className={
+                        periodLateMinutes > 0 ? 'text-amber-400' : 'text-emerald-400'
+                      }
+                    >
+                      {periodLateMinutes}m
+                    </strong>
+                  </div>
+                </div>
+                {latestLog && (
+                  <p className="text-[10px] font-mono text-slate-400">
+                    In: {latestLog.checkInTime || '-'} · Out: {latestLog.checkOutTime || '-'}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Desktop Team Member Attendance & Overtime Breakdown Table (>= 768px) */}
+        <div className="hidden md:block overflow-x-auto w-full rounded-xl border border-slate-800/80">
           <table
             data-testid="team-attendance-table"
             className="w-full text-left border-collapse text-xs min-w-[780px]"

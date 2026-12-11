@@ -109,7 +109,6 @@ import {
   encodePersonnelAvatarUrlWithMetadata,
   mapSupabasePersonnelListToStaffList,
   computeRoomGridDeskCoords,
-  assignRoomGridCoordinatesToStaffList,
   COMPANY_ROLES,
   AVAILABLE_STAFF_ROLES,
   filterActiveWfePersonnel,
@@ -2206,10 +2205,11 @@ test('MODUL 1 — Annual Leave (12d), Sick Leave (3d vs Doctor Letter Unlimited)
         request_type: 'SICK',
         start_date: '2026-08-10',
         end_date: '2026-08-14',
-        reason: encodeLeaveReasonWithSickMode('Rawat jalan sesuai surat dokter', 'SICK', true),
+        reason: encodeLeaveReasonWithSickMode('Rawat jalan sesuai surat dokter', 'SICK', true, true),
         attachment_url: encodeLeaveAttachmentUrlWithMeta('https://cdn.example.com/surat.jpg', {
           email: ferdy.email,
           hasDoctorNote: true,
+          docVerified: true,
         }),
         status: 'APPROVED',
       },
@@ -2247,7 +2247,7 @@ test('MODUL 1 — Annual Leave (12d), Sick Leave (3d vs Doctor Letter Unlimited)
   ];
 
   const q2026 = calculateEmployeeLeaveQuota(rows, ferdy, 2026);
-  assert.equal(q2026.annualRemainingDays, 6, '12 - (4 approved + 2 pending) = 6 remaining');
+  assert.equal(q2026.annualRemainingDays, 3, '12 - (4 approved + 2 pending + 3 urgent) = 3 remaining');
   assert.equal(q2026.sickWithoutLetterRemainingDays, 1, '3 - 2 without letter = 1 remaining');
   assert.equal(q2026.sickWithLetterDays, 5);
   assert.equal(q2026.nextResetLabel, 'Reset otomatis 1 Jan 2027');

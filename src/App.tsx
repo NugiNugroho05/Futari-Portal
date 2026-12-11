@@ -15,15 +15,11 @@ import {
   MapPin,
   FileDown,
   FileSpreadsheet,
-  Sparkles,
   LogOut,
   Lock,
   Mail,
   AlertTriangle,
   CheckCircle2,
-  PlusCircle,
-  Layers,
-  Receipt,
   ShieldCheck,
   ExternalLink,
   Calendar as CalendarIcon,
@@ -37,7 +33,6 @@ import {
   CheckSquare,
   Menu,
   RefreshCw,
-  UploadCloud,
   Utensils,
   BedDouble,
   Cigarette,
@@ -49,7 +44,6 @@ import {
 } from 'lucide-react';
 import {
   INITIAL_FUTARI_STAFF,
-  INITIAL_EVENT_BUDGETS,
   INITIAL_PETTY_CASH_EVENTS,
   INITIAL_PETTY_CASH_EXPENSES,
   INITIAL_ATTENDANCE_LOGS,
@@ -76,7 +70,6 @@ import {
   isWeekendJakartaDate,
   recalculateAttendanceRecordMetrics,
   OVERTIME_RULE_LABEL,
-  LATE_RULE_SUBTEXT,
   getActivePayrollCycle,
   getRecentPayrollCycles,
   formatCustomDateRangeLabel,
@@ -84,12 +77,8 @@ import {
   canSelectHistoricalPayrollCycle,
   calculatePettyCashSummary,
   formatIDR,
-  canViewAllPettyCash,
-  filterVisibleEventsForUser,
-  filterVisiblePettyCashExpenses,
   canViewAllAttendance as checkCanViewAllAttendance,
   canViewOtherStaffAttendance,
-  canUserViewStaffAttendance,
   getAccessibleAttendancePersonnel,
   isDirectReportOf,
   filterAttendanceLogsForUser,
@@ -98,9 +87,7 @@ import {
   groupActiveWfoByRoom,
   FUTARI_HQ_ADDRESS,
   DEVELOPER_SUPERADMIN_EMAIL,
-  DEVELOPER_SUPERADMIN_PASSWORD,
   isDeveloperSuperadmin,
-  authenticateStaffCredentials,
   updateStaffRoleAndDivision,
   toggleStaffSuspensionStatus,
   deleteStaffMember,
@@ -114,26 +101,17 @@ import {
   SelfServiceProfileUpdateInput,
   superadminUpdateAnyProfile,
   SuperadminProfileUpdateInput,
-  mapFirebaseUserToStaffProfile,
   PITI_PERSONA_SYSTEM_INSTRUCTION,
   calculateRegularWorkingHours,
   calculateAttendanceExportTotals,
-  applyHybridWfoToWfeTransition,
   transitionStaffWfoToWfe,
-  applyHybridWfeToWfoTransition,
   transitionStaffWfeToWfo,
   addCompanySop,
   updateCompanySop,
   deleteCompanySop,
-  addFleetVehicle,
-  updateFleetVehicle,
-  deleteFleetVehicle,
-  addWorkTask,
-  toggleWorkTaskCompletion,
-  updateWorkTask,
+  formatFleetVehicleOptionLabel,
   SupabaseTaskRow,
   mapSupabaseTaskRowToWorkTask,
-  canCreateOrAssignTasks,
   dueDateInputToIso,
   toLocalDateKey,
   toJakartaDateKey,
@@ -146,19 +124,16 @@ import {
   getGlassSurfaceClasses,
   buildSplashWelcomeConfig,
   canAccessTeamAttendanceTab,
-  canEditOrDeleteVehicleBooking,
   VehicleBookingRow,
   mapVehicleBookingRowToCalendarEvent,
   PcEventRow,
   PcTransactionRow,
   PettyCashTopUpEntry,
-  hasGlobalRoleAccess,
   hasGlobalPettyCashAccess,
   isPettyCashFundHolder,
   canTopUpPettyCashBudget,
   canViewPettyCashLedger,
   isFinanceNotificationRecipient,
-  canUserAccessPcEvent,
   filterAccessiblePcEvents,
   mapPcEventRowToEventBudgetRecord,
   mapPcTransactionRowToPettyCashRecord,
@@ -180,19 +155,21 @@ import {
   applyLeaveProtectionToAttendanceLogs,
   formatOfficialAttendanceStatus,
   formatAttendanceJamInWithLate,
-  encodeAttendancePhotoUrlPair,
   formatJakartaIsoTimestamp,
   encodeCheckOutPhotoUrlWithAddressFallback,
-  buildGoogleMapsCoordinateUrl,
   SupabaseLeaveRequestRow,
   LeaveRequestTypeCode,
-  VehicleConditionStatus,
   mapSupabaseLeaveRequestToRecord,
   encodeLeaveReasonWithSickMode,
   encodeLeaveAttachmentUrlWithMeta,
   canApproveLeave,
   resolveInitialLeaveSupervisorStatus,
   canUserApproveLeaveAsSupervisor,
+  canDeleteLeaveRequest,
+  canVerifySickDoctorNote,
+  canDeleteWorkTask,
+  formatIndonesianDateWithDay,
+  countInclusiveLeaveDays,
   isVehicleApprover,
   sanitizeAvatarOutfitForUser,
   AUTO_CHECKOUT_SYSTEM_NOTE,
@@ -203,7 +180,6 @@ import {
 } from './utils/futariLogic';
 import { supabase } from './supabaseClient';
 import {
-  getActiveSessionEmail,
   tryGetActiveSessionUser,
 } from './services/sessionAuth';
 import {
@@ -213,6 +189,7 @@ import {
   exportPettyCashReportPDF,
   createGoogleCalendarEvent,
 } from './services/workspaceApi';
+import { uploadPortalAttachment } from './utils/portalStorage';
 import {
   getNotificationPermissionStatus,
   isPushNotificationSupported,
@@ -449,6 +426,8 @@ export default function App() {
     useState<boolean>(false);
   const [isAttendanceControlsOpen, setIsAttendanceControlsOpen] =
     useState<boolean>(false);
+  const [isAttendanceRecapOpen, setIsAttendanceRecapOpen] =
+    useState<boolean>(false);
 
   const selectedAttendancePeriod = useMemo(() => {
     if (selectedPayrollPeriodId === 'CUSTOM') {
@@ -547,7 +526,6 @@ export default function App() {
     photoUrl: string;
   } | null>(null);
   const checkInFileInputRef = useRef<HTMLInputElement | null>(null);
-  const checkInUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Petty Cash Master-Detail (`pc_events` & `pc_transactions`) State with `authorized_personnel` emails & strict RBAC
   const [eventsList, setEventsList] = useState<EventBudgetRecord[]>(
@@ -1331,10 +1309,21 @@ export default function App() {
         { event: '*', schema: 'public', table: 'leave_requests' },
         (payload: any) => {
           fetchLeaveRequestsFromSupabase();
+          if (payload?.eventType === 'INSERT' && payload?.new) {
+            if (canApproveLeave(currentUser)) {
+              const empName = String(payload.new.employee_name || 'Karyawan');
+              showToast({
+                type: 'info',
+                title: 'Info Pengajuan Izin / Cuti Baru',
+                message: `${empName} mengajukan ${payload.new.request_type || 'Izin'} (${payload.new.start_date || ''}).`,
+              });
+            }
+          }
           if (payload?.eventType === 'UPDATE' && payload?.new) {
             const newSt = String(payload.new.status || '').toUpperCase();
             if (newSt === 'APPROVED' || newSt === 'REJECTED') {
-              const empName = String(payload.new.employee_name || '').trim().toLowerCase();
+              const empNameRaw = String(payload.new.employee_name || '').trim();
+              const empName = empNameRaw.toLowerCase();
               const curName = (currentUser.name || '').trim().toLowerCase();
               if (empName && curName && empName === curName) {
                 void showLocalPwaNotification({
@@ -1345,6 +1334,18 @@ export default function App() {
                   body: `Pengajuan ${payload.new.request_type || 'Izin'} (${payload.new.start_date || ''}) berstatus ${newSt}.`,
                   tag: `leave-${payload.new.id}`,
                   tab: 'attendance',
+                });
+              } else if (
+                canApproveLeave(currentUser) &&
+                payload.new.supervisor_approved_by &&
+                String(payload.new.supervisor_approved_by) !== currentUser.name
+              ) {
+                showToast({
+                  type: 'info',
+                  title: `Info Izin Tim (${newSt})`,
+                  message: `${empNameRaw} (${payload.new.request_type || 'Izin'} ${
+                    payload.new.start_date || ''
+                  }) diproses Supervisor ${payload.new.supervisor_approved_by}.`,
                 });
               }
             }
@@ -2106,7 +2107,7 @@ export default function App() {
     return attendanceExportTotals.totalLateMinutes;
   }, [attendanceExportTotals.totalLateMinutes]);
 
-  const dashboardUserLateMinutes = useMemo(() => {
+  const dashboardUserAttendanceTotals = useMemo(() => {
     const userScoped = filterAttendanceLogsForUser(
       currentUser,
       attendanceLogs,
@@ -2132,7 +2133,7 @@ export default function App() {
         endDate: payrollCycle.endDate,
       }
     );
-    return calculateAttendanceExportTotals(synced).totalLateMinutes;
+    return calculateAttendanceExportTotals(synced);
   }, [
     currentUser,
     attendanceLogs,
@@ -2142,6 +2143,9 @@ export default function App() {
     leaveRecords,
     calendarEvents,
   ]);
+
+  const dashboardUserLateMinutes = dashboardUserAttendanceTotals.totalLateMinutes;
+  const dashboardUserOvertimeHours = dashboardUserAttendanceTotals.totalOvertimeHours;
 
   const companyTotalLateMinutes = useMemo(() => {
     const protectedAll = applyLeaveProtectionToAttendanceLogs(
@@ -3431,7 +3435,6 @@ export default function App() {
         captureData.file ||
         uploadedCheckInFile ||
         checkInFileInputRef.current?.files?.[0] ||
-        checkInUploadInputRef.current?.files?.[0] ||
         null;
 
       if (!fileToUpload && captureData.photoDataUrl) {
@@ -3669,7 +3672,6 @@ export default function App() {
     const fileFromInput =
       uploadedCheckInFile ||
       checkInFileInputRef.current?.files?.[0] ||
-      checkInUploadInputRef.current?.files?.[0] ||
       null;
     if (!fileFromInput) {
       // Open the Quick Camera Modal (`facingMode: 'user'`) if no file was pre-selected
@@ -4400,7 +4402,94 @@ export default function App() {
     }
   };
 
-  // 2B. TOP-UP EVENT BUDGET (`+ Tambah Budget / Top-Up` -> increments `approved_budget` & records history)
+  // 2B. TOP-UP EVENT BUDGET (`+ Tambah Budget` -> increments `approved_budget` & records history)
+  const canModifyPcTopUpEntry = (
+    entry: PettyCashTopUpEntry,
+    targetEvent?: EventBudgetRecord
+  ): boolean => {
+    const uEmail = (currentUser.email || '').trim().toLowerCase();
+    if (
+      uEmail === 'nuginugroho2005@gmail.com' ||
+      uEmail === 'rio.futari@gmail.com'
+    ) {
+      return true;
+    }
+    const eventCreator = (targetEvent?.created_by || '').trim().toLowerCase();
+    if (uEmail && eventCreator && uEmail === eventCreator) {
+      return true;
+    }
+    const entryEmail = (entry.addedByEmail || entry.added_by || '')
+      .trim()
+      .toLowerCase();
+    return Boolean(uEmail && entryEmail && uEmail === entryEmail);
+  };
+
+  const persistPcEventTopUpChanges = async (
+    targetEvent: EventBudgetRecord,
+    updatedHistory: PettyCashTopUpEntry[],
+    newApprovedBudget: number
+  ) => {
+    const targetEventId = targetEvent.id || targetEvent.eventId;
+    const dbEventId = /^\d+$/.test(String(targetEventId))
+      ? Number(targetEventId)
+      : targetEventId;
+    const dbBudgetHistoryPayload = updatedHistory.map((item) => ({
+      id: item.id,
+      amount: item.amount,
+      note: item.note,
+      added_by: item.added_by || item.addedByEmail || item.addedByName,
+      added_by_name: item.addedByName,
+      created_at: item.created_at || item.addedAt,
+    }));
+
+    let { error } = await supabase
+      .from('pc_events')
+      .update({
+        approved_budget: newApprovedBudget,
+        budget_history: dbBudgetHistoryPayload,
+      })
+      .eq('id', dbEventId);
+
+    // Fallback if `budget_history` column has not yet been added to `pc_events`
+    if (error) {
+      const fallbackUpdate = await supabase
+        .from('pc_events')
+        .update({ approved_budget: newApprovedBudget })
+        .eq('id', dbEventId);
+      error = fallbackUpdate.error;
+    }
+
+    if (error) {
+      throw new Error(error.message);
+    }
+
+    try {
+      const rawCached = window.localStorage.getItem('futari_pc_topup_history_v1');
+      const map = rawCached ? JSON.parse(rawCached) || {} : {};
+      map[String(targetEvent.eventId)] = updatedHistory;
+      window.localStorage.setItem(
+        'futari_pc_topup_history_v1',
+        JSON.stringify(map)
+      );
+    } catch {
+      // Ignore storage quota errors
+    }
+
+    setEventsList((prev) =>
+      prev.map((ev) =>
+        String(ev.eventId) === String(targetEventId) ||
+        String(ev.id) === String(targetEventId)
+          ? {
+              ...ev,
+              approved_budget: newApprovedBudget,
+              approvedBudget: newApprovedBudget,
+              topUpHistory: updatedHistory,
+            }
+          : ev
+      )
+    );
+  };
+
   const handleTopUpPettyCashEvent = async (input: {
     amountToAdd: number;
     note: string;
@@ -4420,10 +4509,6 @@ export default function App() {
       throw new Error('Nominal tambahan budget harus lebih dari Rp 0.');
     }
 
-    const targetEventId = activeEventBudget.id || activeEventBudget.eventId;
-    const dbEventId = /^\d+$/.test(String(targetEventId))
-      ? Number(targetEventId)
-      : targetEventId;
     const currentBudget =
       Number(activeEventBudget.approved_budget ?? activeEventBudget.approvedBudget) || 0;
     const newApprovedBudget = currentBudget + cleanAdd;
@@ -4444,67 +4529,23 @@ export default function App() {
       ? activeEventBudget.topUpHistory
       : [];
     const updatedHistory = [...existingHistory, newEntry];
-    const dbBudgetHistoryPayload = updatedHistory.map((item) => ({
-      id: item.id,
-      amount: item.amount,
-      note: item.note,
-      added_by: item.added_by || item.addedByEmail || item.addedByName,
-      added_by_name: item.addedByName,
-      created_at: item.created_at || item.addedAt,
-    }));
 
     setIsToppingUpPcBudget(true);
     try {
-      let { error } = await supabase
-        .from('pc_events')
-        .update({
-          approved_budget: newApprovedBudget,
-          budget_history: dbBudgetHistoryPayload,
-        })
-        .eq('id', dbEventId);
-
-      // Fallback if `budget_history` column has not yet been added to `pc_events`
-      if (error) {
-        const fallbackUpdate = await supabase
-          .from('pc_events')
-          .update({ approved_budget: newApprovedBudget })
-          .eq('id', dbEventId);
-        error = fallbackUpdate.error;
-      }
-
-      if (error) {
-        throw new Error(error.message);
-      }
-
-      try {
-        const rawCached = window.localStorage.getItem('futari_pc_topup_history_v1');
-        const map = rawCached ? JSON.parse(rawCached) || {} : {};
-        map[String(activeEventBudget.eventId)] = updatedHistory;
-        window.localStorage.setItem('futari_pc_topup_history_v1', JSON.stringify(map));
-      } catch {
-        // Ignore storage quota errors
-      }
-
-      setEventsList((prev) =>
-        prev.map((ev) =>
-          String(ev.eventId) === String(targetEventId) ||
-          String(ev.id) === String(targetEventId)
-            ? {
-                ...ev,
-                approved_budget: newApprovedBudget,
-                approvedBudget: newApprovedBudget,
-                topUpHistory: updatedHistory,
-              }
-            : ev
-        )
+      await persistPcEventTopUpChanges(
+        activeEventBudget,
+        updatedHistory,
+        newApprovedBudget
       );
 
       showToast({
         type: 'success',
         title: `Budget Ditambahkan (+${formatIDR(cleanAdd)})`,
-        message: `Plafon event "${
+        message: `Tambahan dana ${formatIDR(
+          cleanAdd
+        )} berhasil masuk ke Approved Budget & Buku Kas event "${
           activeEventBudget.event_name || activeEventBudget.eventName
-        }" kini menjadi ${formatIDR(newApprovedBudget)}.`,
+        }" (Plafon baru: ${formatIDR(newApprovedBudget)}).`,
       });
       void dispatchFinancePettyCashNotification({
         mutationType: 'IN',
@@ -4517,6 +4558,148 @@ export default function App() {
         actorName: currentUser.name || currentUser.email,
         financeEmails: financeRecipientEmails,
         currentUserIsFinance: isFinanceUser,
+      });
+    } finally {
+      setIsToppingUpPcBudget(false);
+    }
+  };
+
+  const handleEditPettyCashTopUp = async (input: {
+    topUpId: string;
+    amount: number;
+    date: string;
+    note: string;
+  }) => {
+    if (
+      !activeEventBudget ||
+      activeEventBudget.eventId === 'evt_none' ||
+      activeEventBudget.is_completed
+    ) {
+      return;
+    }
+    const existingHistory = Array.isArray(activeEventBudget.topUpHistory)
+      ? activeEventBudget.topUpHistory
+      : [];
+    const targetEntry = existingHistory.find((e) => e.id === input.topUpId);
+    if (!targetEntry) {
+      throw new Error('Riwayat tambah budget tidak ditemukan.');
+    }
+    if (!canModifyPcTopUpEntry(targetEntry, activeEventBudget)) {
+      throw new Error(
+        'Hanya Nugi, Pak Rio, pembuat event, atau penginput entri ini yang berhak mengedit.'
+      );
+    }
+    const cleanAmount = Math.round(Number(input.amount) || 0);
+    if (cleanAmount <= 0) {
+      throw new Error('Nominal tambahan budget harus lebih dari Rp 0.');
+    }
+
+    const currentBudget =
+      Number(activeEventBudget.approved_budget ?? activeEventBudget.approvedBudget) || 0;
+    const oldHistoryTotal = existingHistory.reduce(
+      (sum, item) => sum + (Number(item.amount) || 0),
+      0
+    );
+    const initialPlafon = Math.max(0, currentBudget - oldHistoryTotal);
+
+    const existingIso = targetEntry.created_at || targetEntry.addedAt || new Date().toISOString();
+    const timeSuffix = existingIso.includes('T')
+      ? existingIso.slice(existingIso.indexOf('T'))
+      : 'T09:00:00.000Z';
+    const nextIso = input.date ? `${input.date.slice(0, 10)}${timeSuffix}` : existingIso;
+
+    const updatedHistory = existingHistory.map((item) =>
+      item.id === input.topUpId
+        ? {
+            ...item,
+            amount: cleanAmount,
+            note: input.note.trim(),
+            addedAt: nextIso,
+            created_at: nextIso,
+          }
+        : item
+    );
+    const newHistoryTotal = updatedHistory.reduce(
+      (sum, item) => sum + (Number(item.amount) || 0),
+      0
+    );
+    const newApprovedBudget = initialPlafon + newHistoryTotal;
+
+    setIsToppingUpPcBudget(true);
+    try {
+      await persistPcEventTopUpChanges(
+        activeEventBudget,
+        updatedHistory,
+        newApprovedBudget
+      );
+      showToast({
+        type: 'success',
+        title: 'Riwayat Tambah Budget Diperbarui',
+        message: `Nominal diubah menjadi ${formatIDR(
+          cleanAmount
+        )} · Approved Budget kini ${formatIDR(newApprovedBudget)}.`,
+      });
+    } finally {
+      setIsToppingUpPcBudget(false);
+    }
+  };
+
+  const handleDeletePettyCashTopUp = async (topUpId: string) => {
+    if (
+      !activeEventBudget ||
+      activeEventBudget.eventId === 'evt_none' ||
+      activeEventBudget.is_completed
+    ) {
+      return;
+    }
+    const existingHistory = Array.isArray(activeEventBudget.topUpHistory)
+      ? activeEventBudget.topUpHistory
+      : [];
+    const targetEntry = existingHistory.find((e) => e.id === topUpId);
+    if (!targetEntry) return;
+    if (!canModifyPcTopUpEntry(targetEntry, activeEventBudget)) {
+      showToast({
+        type: 'error',
+        title: 'Akses Ditolak',
+        message:
+          'Hanya Nugi, Pak Rio, pembuat event, atau penginput entri ini yang berhak menghapus.',
+      });
+      return;
+    }
+
+    const currentBudget =
+      Number(activeEventBudget.approved_budget ?? activeEventBudget.approvedBudget) || 0;
+    const oldHistoryTotal = existingHistory.reduce(
+      (sum, item) => sum + (Number(item.amount) || 0),
+      0
+    );
+    const initialPlafon = Math.max(0, currentBudget - oldHistoryTotal);
+    const updatedHistory = existingHistory.filter((item) => item.id !== topUpId);
+    const newHistoryTotal = updatedHistory.reduce(
+      (sum, item) => sum + (Number(item.amount) || 0),
+      0
+    );
+    const newApprovedBudget = Math.max(0, initialPlafon + newHistoryTotal);
+
+    setIsToppingUpPcBudget(true);
+    try {
+      await persistPcEventTopUpChanges(
+        activeEventBudget,
+        updatedHistory,
+        newApprovedBudget
+      );
+      showToast({
+        type: 'info',
+        title: 'Riwayat Tambah Budget Dihapus',
+        message: `Entri ${formatIDR(
+          targetEntry.amount
+        )} telah dihapus · Approved Budget kini ${formatIDR(newApprovedBudget)}.`,
+      });
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menghapus Riwayat Budget',
+        message: err?.message || 'Terjadi kesalahan saat memperbarui pc_events.',
       });
     } finally {
       setIsToppingUpPcBudget(false);
@@ -5057,16 +5240,16 @@ export default function App() {
     }
 
     const nowIso = new Date().toISOString();
+    const finalStatus: 'APPROVED' | 'REJECTED' =
+      decision === 'approved' ? 'APPROVED' : 'REJECTED';
     const updatePayload: Record<string, any> = {
+      status: finalStatus,
       supervisor_status: decision,
       supervisor_approved_by: currentUser.name,
       supervisor_approved_at: nowIso,
+      reviewed_by: currentUser.name,
+      review_note: reviewNote ?? null,
     };
-    if (decision === 'rejected') {
-      updatePayload.status = 'REJECTED';
-      updatePayload.reviewed_by = currentUser.name;
-      updatePayload.review_note = reviewNote ?? null;
-    }
 
     const { error } = await supabase
       .from('leave_requests')
@@ -5090,14 +5273,14 @@ export default function App() {
               supervisorStatus: decision,
               supervisorApprovedBy: currentUser.name,
               supervisorApprovedAt: nowIso,
-              status: decision === 'rejected' ? 'Rejected' : lv.status,
-              approvalStatus:
-                decision === 'rejected' ? 'REJECTED' : lv.approvalStatus,
-              reviewedBy: decision === 'rejected' ? currentUser.name : lv.reviewedBy,
-              reviewNote:
-                decision === 'rejected'
-                  ? reviewNote ?? lv.reviewNote ?? null
-                  : lv.reviewNote,
+              status: decision === 'approved' ? 'Approved' : 'Rejected',
+              approvalStatus: finalStatus,
+              reviewedBy: currentUser.name,
+              reviewNote: reviewNote ?? lv.reviewNote ?? null,
+              badgeLabel:
+                decision === 'approved'
+                  ? lv.badgeLabel.replace(/\s*\[Pending\]/i, '')
+                  : lv.badgeLabel,
             }
           : lv
       )
@@ -5107,12 +5290,180 @@ export default function App() {
       type: decision === 'approved' ? 'success' : 'warning',
       title:
         decision === 'approved'
-          ? 'Disetujui Supervisor — Diteruskan ke Pak Rio / Ibu Hilda'
-          : 'Pengajuan Ditolak oleh Supervisor',
+          ? 'Disetujui Final oleh Supervisor (APPROVED)'
+          : 'Pengajuan Ditolak oleh Supervisor (REJECTED)',
       message:
         decision === 'approved'
-          ? `Approval tahap Supervisor oleh ${currentUser.name} berhasil. Pengajuan kini masuk antrean Pak Rio & Ibu Hilda.`
+          ? `Approval 1-tahap oleh Supervisor (${currentUser.name}) telah final (APPROVED). Notifikasi informasi dikirim ke Executive.`
           : `Pengajuan telah ditolak oleh Supervisor (${currentUser.name}).`,
+    });
+  };
+
+  const handleDeleteLeaveRequest = async (leaveId: string) => {
+    if (!canDeleteLeaveRequest(currentUser)) {
+      throw new Error(
+        'Akses ditolak: Hanya Nugi Nugroho dan Pak Rio yang berhak membatalkan/menghapus pengajuan cuti/izin.'
+      );
+    }
+
+    const targetLeave = leaveRecords.find((lv) => lv.id === leaveId);
+    const { error } = await supabase
+      .from('leave_requests')
+      .delete()
+      .eq('id', leaveId);
+
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menghapus Pengajuan Izin/Cuti',
+        message: error.message,
+      });
+      return;
+    }
+
+    setLeaveRecords((prev) => prev.filter((lv) => lv.id !== leaveId));
+    await fetchLeaveRequestsFromSupabase();
+
+    const restoredDays =
+      targetLeave &&
+      (targetLeave.requestType === 'ANNUAL_LEAVE' ||
+        targetLeave.requestType === 'URGENT_LEAVE')
+        ? countInclusiveLeaveDays(targetLeave.startDate, targetLeave.endDate)
+        : 0;
+
+    showToast({
+      type: 'success',
+      title: 'Pengajuan Izin / Cuti Dihapus',
+      message:
+        restoredDays > 0
+          ? `Pengajuan milik ${targetLeave?.staffName} telah dihapus dan ${restoredDays} hari kuota Cuti Tahunan otomatis dikembalikan.`
+          : `Pengajuan milik ${targetLeave?.staffName || 'karyawan'} berhasil dihapus dari leave_requests.`,
+    });
+  };
+
+  const handleUploadSickDoctorNote = async (leaveId: string, file: File) => {
+    const targetLeave = leaveRecords.find((lv) => lv.id === leaveId);
+    if (!targetLeave) return;
+
+    const uploadedUrl = await uploadPortalAttachment(
+      file,
+      'leave-attachments',
+      `${currentUser.name}_SICK_DOC`
+    );
+    const encodedAttachment = encodeLeaveAttachmentUrlWithMeta(uploadedUrl, {
+      email: targetLeave.staffEmail || currentUser.email,
+      hasDoctorNote: true,
+      docVerified: false,
+    });
+    const encodedReason = encodeLeaveReasonWithSickMode(
+      targetLeave.reason,
+      'SICK',
+      true,
+      false
+    );
+
+    const { error } = await supabase
+      .from('leave_requests')
+      .update({
+        attachment_url: encodedAttachment,
+        reason: encodedReason,
+      })
+      .eq('id', leaveId);
+
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Mengunggah Surat Dokter',
+        message: error.message,
+      });
+      return;
+    }
+
+    setLeaveRecords((prev) =>
+      prev.map((lv) =>
+        lv.id === leaveId
+          ? {
+              ...lv,
+              attachmentUrl: uploadedUrl,
+              hasDoctorNote: true,
+              isDoctorNoteVerified: false,
+            }
+          : lv
+      )
+    );
+    await fetchLeaveRequestsFromSupabase();
+    showToast({
+      type: 'success',
+      title: 'Surat Dokter Diunggah',
+      message:
+        'Surat dokter berhasil dilampirkan. Menunggu verifikasi Supervisor / HRD / Executive untuk memulihkan kuota Izin Sakit.',
+    });
+  };
+
+  const handleVerifySickDoctorNote = async (leaveId: string) => {
+    const targetLeave = leaveRecords.find((lv) => lv.id === leaveId);
+    if (
+      !targetLeave ||
+      !canVerifySickDoctorNote(currentUser, targetLeave, staffList)
+    ) {
+      throw new Error(
+        'Hanya Supervisor, HRD, atau Executive yang berhak memverifikasi Surat Dokter.'
+      );
+    }
+
+    const encodedAttachment = encodeLeaveAttachmentUrlWithMeta(
+      targetLeave.attachmentUrl || null,
+      {
+        email: targetLeave.staffEmail,
+        hasDoctorNote: true,
+        docVerified: true,
+      }
+    );
+    const encodedReason = encodeLeaveReasonWithSickMode(
+      targetLeave.reason,
+      'SICK',
+      true,
+      true
+    );
+
+    const { error } = await supabase
+      .from('leave_requests')
+      .update({
+        attachment_url: encodedAttachment,
+        reason: encodedReason,
+      })
+      .eq('id', leaveId);
+
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Memverifikasi Surat Dokter',
+        message: error.message,
+      });
+      return;
+    }
+
+    setLeaveRecords((prev) =>
+      prev.map((lv) =>
+        lv.id === leaveId
+          ? {
+              ...lv,
+              hasDoctorNote: true,
+              isDoctorNoteVerified: true,
+            }
+          : lv
+      )
+    );
+    await fetchLeaveRequestsFromSupabase();
+
+    const restoredDays = countInclusiveLeaveDays(
+      targetLeave.startDate,
+      targetLeave.endDate
+    );
+    showToast({
+      type: 'success',
+      title: 'Surat Dokter Terverifikasi',
+      message: `Surat dokter milik ${targetLeave.staffName} telah diverifikasi oleh ${currentUser.name}. Kuota Izin Sakit (+${restoredDays} hari, maks 3 hari) otomatis dikembalikan.`,
     });
   };
 
@@ -5444,24 +5795,54 @@ export default function App() {
         }
       }
 
-      // Update approved target vehicle status to 'Digunakan' when APPROVED
-      if (updatedApprovalStatus === 'APPROVED') {
-        const targetVeh = fleetVehicles.find(
-          (v) =>
-            (v.licensePlate &&
-              updatedVehicle
-                .toLowerCase()
-                .includes(v.licensePlate.toLowerCase())) ||
-            (v.model &&
-              updatedVehicle.toLowerCase().includes(v.model.toLowerCase()))
+      // Sync target vehicle status in Supabase (`Digunakan` only if active APPROVED booking right now, else `Tersedia`)
+      const targetVeh = fleetVehicles.find(
+        (v) =>
+          formatFleetVehicleOptionLabel(v).toLowerCase() ===
+            updatedVehicle.toLowerCase() ||
+          (v.licensePlate &&
+            v.licensePlate !== '-' &&
+            updatedVehicle
+              .toLowerCase()
+              .includes(v.licensePlate.toLowerCase())) ||
+          (v.model &&
+            updatedVehicle.toLowerCase().includes(v.model.toLowerCase()))
+      );
+      if (targetVeh && targetVeh.condition_status !== 'TROUBLE') {
+        const nowMs = Date.now();
+        const simulatedBookings = calendarEvents.map((ev) =>
+          ev.id === bookingId
+            ? {
+                ...ev,
+                vehicle: updatedVehicle,
+                vehicleName: updatedVehicle,
+                start_time: updatedStartTime,
+                end_time: updatedEndTime,
+                approval_status: updatedApprovalStatus,
+              }
+            : ev
         );
-        if (targetVeh && targetVeh.condition_status !== 'TROUBLE') {
-          await supabase
-            .from('vehicles')
-            .update({ status: 'Digunakan' })
-            .eq('id', targetVeh.id);
-          await fetchVehiclesFromSupabase();
-        }
+        const isInUseRightNow = simulatedBookings.some((ev) => {
+          if (ev.eventType !== 'Booking Mobil Operasional') return false;
+          if (ev.approval_status !== 'APPROVED') return false;
+          const evVeh = (ev.vehicle || ev.vehicleName || '').toLowerCase();
+          const matchesUnit =
+            evVeh === formatFleetVehicleOptionLabel(targetVeh).toLowerCase() ||
+            (targetVeh.licensePlate &&
+              targetVeh.licensePlate !== '-' &&
+              evVeh.includes(targetVeh.licensePlate.toLowerCase())) ||
+            (targetVeh.model &&
+              evVeh.includes(targetVeh.model.toLowerCase()));
+          if (!matchesUnit) return false;
+          const s = new Date(ev.start_time || `${ev.startDate}T09:00:00`).getTime();
+          const e = new Date(ev.end_time || `${ev.endDate || ev.startDate}T17:00:00`).getTime();
+          return !Number.isNaN(s) && !Number.isNaN(e) && nowMs >= s && nowMs <= e;
+        });
+        await supabase
+          .from('vehicles')
+          .update({ status: isInUseRightNow ? 'Digunakan' : 'Tersedia' })
+          .eq('id', targetVeh.id);
+        await fetchVehiclesFromSupabase();
       }
     } catch (err) {
       console.warn('[Supabase Vehicle Booking Update Error]:', err);
@@ -5740,39 +6121,53 @@ export default function App() {
   // Fleet Management Handlers (Exclusive to Pak Rio & Nugi synced to Supabase `vehicles`)
   const handleAddFleetVehicle = async (input: VehicleCrudPayload) => {
     if (!isVehicleApprover(currentUser)) return;
-    const tempId = `veh_${Date.now()}`;
-    const newVehItem: FleetVehicleItem = {
-      id: tempId,
-      model: input.model.trim(),
-      licensePlate: input.licensePlate.trim().toUpperCase(),
-      status: input.status,
-      branch: input.branch || 'JKT',
-      notes: input.trouble_note || input.notes?.trim() || 'Unit operasional Futari',
-      image_url: input.image_url || null,
-      condition_status: input.condition_status || 'AVAILABLE',
-      trouble_note: input.trouble_note || null,
-    };
-    setFleetVehicles((prev) => [newVehItem, ...prev]);
-
-    try {
-      await supabase.from('vehicles').insert([
+    const cleanModel = input.model.trim();
+    const cleanPlate = input.licensePlate.trim().toUpperCase();
+    const { data: insertedRows, error: insertError } = await supabase
+      .from('vehicles')
+      .insert([
         {
-          name: input.model.trim(),
-          plate_number: input.licensePlate.trim().toUpperCase(),
+          name: cleanModel,
+          plate_number: cleanPlate,
           status: input.status || 'Tersedia',
           condition_status: input.condition_status || 'AVAILABLE',
           image_url: input.image_url || null,
           trouble_note: input.trouble_note || null,
         },
-      ]);
-      await fetchVehiclesFromSupabase();
-    } catch {
-      // Keep optimistic update
+      ])
+      .select('*');
+
+    if (insertError) {
+      throw new Error(
+        `Gagal menyimpan unit armada ke database (vehicles): ${insertError.message}`
+      );
     }
 
+    if (!insertedRows || insertedRows.length === 0) {
+      const tempId = `veh_${Date.now()}`;
+      setFleetVehicles((prev) => [
+        {
+          id: tempId,
+          model: cleanModel,
+          licensePlate: cleanPlate,
+          status: input.status,
+          branch: input.branch || 'JKT',
+          notes: input.trouble_note || input.notes?.trim() || 'Unit operasional Futari',
+          image_url: input.image_url || null,
+          condition_status: input.condition_status || 'AVAILABLE',
+          trouble_note: input.trouble_note || null,
+        },
+        ...prev,
+      ]);
+    }
+
+    await fetchVehiclesFromSupabase();
+
     setExportStatusBanner({
-      title: `Armada Baru Ditambahkan — ${input.model} ${input.licensePlate}`,
-      message: `Unit "${input.model} ${input.licensePlate}" berhasil disimpan ke tabel vehicles.`,
+      title: `Armada Baru Ditambahkan — ${cleanModel} ${cleanPlate}`,
+      message: `Unit "${cleanModel} ${cleanPlate}"${
+        input.image_url ? ' beserta foto unit' : ''
+      } berhasil disimpan ke Supabase.`,
     });
   };
 
@@ -5781,6 +6176,38 @@ export default function App() {
     updates: Partial<VehicleCrudPayload>
   ) => {
     if (!isVehicleApprover(currentUser)) return;
+
+    const dbPayload: Record<string, any> = {};
+    if (updates.model !== undefined && updates.model.trim()) {
+      dbPayload.name = updates.model.trim();
+    }
+    if (updates.licensePlate !== undefined && updates.licensePlate.trim()) {
+      dbPayload.plate_number = updates.licensePlate.trim().toUpperCase();
+    }
+    if (updates.status !== undefined) dbPayload.status = updates.status;
+    if (updates.condition_status !== undefined) {
+      dbPayload.condition_status = updates.condition_status;
+    }
+    if (updates.image_url !== undefined) {
+      dbPayload.image_url = updates.image_url;
+    }
+    if (updates.trouble_note !== undefined) {
+      dbPayload.trouble_note = updates.trouble_note;
+    }
+
+    if (Object.keys(dbPayload).length > 0) {
+      const { error: updateError } = await supabase
+        .from('vehicles')
+        .update(dbPayload)
+        .eq('id', vehicleId);
+
+      if (updateError) {
+        throw new Error(
+          `Gagal memperbarui data unit armada di Supabase: ${updateError.message}`
+        );
+      }
+    }
+
     setFleetVehicles((prev) =>
       prev.map((v) =>
         v.id === vehicleId
@@ -5809,41 +6236,40 @@ export default function App() {
       )
     );
 
-    try {
-      const dbPayload: Record<string, any> = {};
-      if (updates.model) dbPayload.name = updates.model.trim();
-      if (updates.licensePlate) dbPayload.plate_number = updates.licensePlate.trim().toUpperCase();
-      if (updates.status) dbPayload.status = updates.status;
-      if (updates.condition_status !== undefined) {
-        dbPayload.condition_status = updates.condition_status;
-      }
-      if (updates.image_url !== undefined) {
-        dbPayload.image_url = updates.image_url;
-      }
-      if (updates.trouble_note !== undefined) {
-        dbPayload.trouble_note = updates.trouble_note;
-      }
+    await fetchVehiclesFromSupabase();
 
-      if (Object.keys(dbPayload).length > 0) {
-        await supabase.from('vehicles').update(dbPayload).eq('id', vehicleId);
-        await fetchVehiclesFromSupabase();
-      }
-    } catch {
-      // Keep optimistic update
-    }
+    setExportStatusBanner({
+      title: 'Unit Armada Diperbarui',
+      message:
+        updates.image_url !== undefined
+          ? 'Foto dan data unit armada berhasil disimpan ke Supabase.'
+          : 'Data dan status kondisi unit armada berhasil diperbarui.',
+    });
   };
 
   const handleDeleteFleetVehicle = async (vehicleId: string) => {
     if (!isVehicleApprover(currentUser)) return;
-    setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
+    const { error: deleteError } = await supabase
+      .from('vehicles')
+      .delete()
+      .eq('id', vehicleId);
 
-    // 2. Persist to Supabase `vehicles` table
-    try {
-      await supabase.from('vehicles').delete().eq('id', vehicleId);
-      await fetchVehiclesFromSupabase();
-    } catch {
-      // Keep optimistic delete
+    if (deleteError) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menghapus Unit Armada',
+        message: deleteError.message,
+      });
+      return;
     }
+
+    setFleetVehicles((prev) => prev.filter((v) => v.id !== vehicleId));
+    await fetchVehiclesFromSupabase();
+    showToast({
+      type: 'success',
+      title: 'Unit Armada Dihapus',
+      message: 'Unit berhasil dihapus dari database kendaraan.',
+    });
   };
 
   // Task & Pekerjaan Handlers (Synced with Calendar on Deadline Date & Supabase tasks table)
@@ -5896,14 +6322,29 @@ export default function App() {
         .select('*')
         .single();
 
-      if (!error && inserted) {
+      if (error) {
+        showToast({
+          type: 'error',
+          title: 'Gagal Menyimpan Tugas',
+          message: error.message,
+        });
+        return;
+      }
+
+      if (inserted) {
         const mapped = mapSupabaseTaskRowToWorkTask(inserted as SupabaseTaskRow, staffList);
         setTasks((prev) => [mapped, ...prev]);
       } else {
         await fetchTasksFromSupabase();
       }
-    } catch {
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menyimpan Tugas',
+        message: err?.message || 'Terjadi kesalahan jaringan saat menyimpan ke Supabase.',
+      });
       await fetchTasksFromSupabase();
+      return;
     }
 
     setExportStatusBanner({
@@ -5941,7 +6382,7 @@ export default function App() {
 
     // Sync to Supabase `tasks` table
     try {
-      await supabase
+      const { error } = await supabase
         .from('tasks')
         .update({
           is_completed: nextCompleted,
@@ -5949,8 +6390,21 @@ export default function App() {
           status: nextCompleted ? 'Done' : 'Pending',
         })
         .eq('id', taskId);
-    } catch (err) {
-      console.warn('[Supabase tasks update error]:', err);
+      if (error) {
+        showToast({
+          type: 'error',
+          title: 'Gagal Memperbarui Status Tugas',
+          message: error.message,
+        });
+        await fetchTasksFromSupabase();
+      }
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Memperbarui Status Tugas',
+        message: err?.message || 'Koneksi ke Supabase terputus.',
+      });
+      await fetchTasksFromSupabase();
     }
   };
 
@@ -6008,12 +6462,55 @@ export default function App() {
       }
 
       if (Object.keys(dbUpdates).length > 0) {
-        await supabase.from('tasks').update(dbUpdates).eq('id', taskId);
+        const { error } = await supabase.from('tasks').update(dbUpdates).eq('id', taskId);
+        if (error) {
+          showToast({
+            type: 'error',
+            title: 'Gagal Memperbarui Tugas',
+            message: error.message,
+          });
+        }
         await fetchTasksFromSupabase();
       }
-    } catch (err) {
-      console.warn('[Supabase tasks update error]:', err);
+    } catch (err: any) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Memperbarui Tugas',
+        message: err?.message || 'Koneksi ke Supabase terputus.',
+      });
+      await fetchTasksFromSupabase();
     }
+  };
+
+  const handleDeleteWorkTask = async (taskId: string) => {
+    const targetTask = tasks.find((t) => t.id === taskId);
+    if (!targetTask || !canDeleteWorkTask(currentUser, targetTask)) {
+      showToast({
+        type: 'error',
+        title: 'Akses Ditolak',
+        message:
+          'Hanya pembuat tugas atau personel pelaksana yang berhak menghapus tugas ini.',
+      });
+      return;
+    }
+
+    const { error } = await supabase.from('tasks').delete().eq('id', taskId);
+    if (error) {
+      showToast({
+        type: 'error',
+        title: 'Gagal Menghapus Tugas',
+        message: error.message,
+      });
+      return;
+    }
+
+    setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    await fetchTasksFromSupabase();
+    showToast({
+      type: 'success',
+      title: 'Tugas Dihapus',
+      message: `Tugas "${targetTask.title || targetTask.taskName}" berhasil dihapus.`,
+    });
   };
 
   const liveOvertimePreview = useMemo(
@@ -7314,67 +7811,56 @@ export default function App() {
                 </div>
               </div>
 
-              {/* 4-Column KPI Summary Strip (Compact 2x2 Grid on Mobile < 768px, 4-Column on Desktop) */}
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-4 items-stretch">
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
+              {/* 4-Column Apple Bento KPI Summary Strip (2x2 Grid on Mobile, 4-Column on Desktop) */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 items-stretch">
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
                   <div className="flex items-center justify-between gap-1.5">
-                    <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                    <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                       Active WFO
                     </p>
                     <span
                       data-testid="dashboard-active-wfe-count-badge"
-                      className="px-1.5 md:px-2 py-0.5 rounded-md text-[9px] md:text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 shrink-0"
+                      className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30 shrink-0"
                     >
                       {wfeStaffList.length} WFE
                     </span>
                   </div>
-                  <p className="text-base sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-[#00B4D8] leading-tight">
+                  <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 text-[#00B4D8] leading-tight">
                     {wfoStaffList.length} WFO · {wfeStaffList.length} WFE
                   </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Jakarta HQ &amp; Jawa ({staffList.length} Personel)
-                  </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Siklus Payroll
                   </p>
-                  <p className="text-xs sm:text-base md:text-lg font-bold font-mono tabular-nums mt-1 md:mt-1.5 leading-snug break-words">
+                  <p className="text-sm sm:text-base md:text-lg font-bold font-mono tabular-nums mt-2 leading-snug break-words">
                     {payrollCycle.label}
-                  </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    {LATE_RULE_SUBTEXT}
                   </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Total Keterlambatan
                   </p>
-                  <p className="text-base sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-amber-500 leading-tight">
+                  <p className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 text-amber-500 leading-tight">
                     {isExecutiveUser
                       ? companyTotalLateMinutes
                       : dashboardUserLateMinutes}{' '}
-                    Menit
-                  </p>
-                  <p
-                    title={LATE_RULE_SUBTEXT}
-                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
-                  >
-                    {LATE_RULE_SUBTEXT}
+                    <span className="text-sm font-sans font-semibold opacity-80">Menit</span>
                   </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
-                    Saldo Petty Cash
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
+                    Total Jam Lembur
                   </p>
-                  <p className="text-sm sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-emerald-500 leading-tight truncate">
-                    {formatIDR(pettyCashSummary.remainingBalance)}
-                  </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Approval: {formatIDR(activeEventBudget.approvedBudget)}
+                  <p
+                    data-testid="dashboard-total-overtime-hours"
+                    className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-2 text-emerald-500 leading-tight"
+                  >
+                    {dashboardUserOvertimeHours}{' '}
+                    <span className="text-sm font-sans font-semibold opacity-80">Jam</span>
                   </p>
                 </div>
               </div>
@@ -7844,70 +8330,55 @@ export default function App() {
               </div>
 
               {/* =================================================================
-                  4-COLUMN ATTENDANCE SUMMARY STRIP (Compact 2x2 on Mobile < 768px)
+                  4-COLUMN APPLE BENTO ATTENDANCE KPI STRIP (Clean, 2x2 on Mobile)
                  ================================================================= */}
               <div
                 data-testid="finance-attendance-totals-strip"
-                className="no-print grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-4 items-stretch"
+                className="no-print grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 items-stretch"
               >
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Total Jam Kerja
                   </p>
                   <p
                     data-testid="recap-total-regular-hours"
-                    className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-[#00B4D8]"
+                    className="text-xl sm:text-2xl md:text-3xl font-bold font-mono tabular-nums mt-2 text-[#00B4D8]"
                   >
-                    {attendanceExportTotals.totalRegularHours} Jam
-                  </p>
-                  <p className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}>
-                    Reguler · {targetAttendanceEmployee.name}
+                    {attendanceExportTotals.totalRegularHours} <span className="text-sm font-sans font-semibold opacity-80">Jam</span>
                   </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Total Jam Lembur
                   </p>
                   <p
                     data-testid="recap-total-overtime-hours"
-                    className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-emerald-500"
+                    className="text-xl sm:text-2xl md:text-3xl font-bold font-mono tabular-nums mt-2 text-emerald-500"
                   >
-                    {attendanceExportTotals.totalOvertimeHours} Jam
-                  </p>
-                  <p
-                    title="Weekday >=20:00 · Weekend >=17:00"
-                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
-                  >
-                    Weekday &gt;=20:00 · Weekend &gt;=17:00
+                    {attendanceExportTotals.totalOvertimeHours} <span className="text-sm font-sans font-semibold opacity-80">Jam</span>
                   </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Total Keterlambatan
                   </p>
                   <p
                     data-testid="accumulated-late-minutes"
-                    className="text-lg sm:text-xl md:text-2xl font-bold font-mono tabular-nums mt-1 md:mt-1.5 text-amber-500"
+                    className="text-xl sm:text-2xl md:text-3xl font-bold font-mono tabular-nums mt-2 text-amber-500"
                   >
-                    {userMonthlyLateMinutes} Menit
-                  </p>
-                  <p
-                    title={LATE_RULE_SUBTEXT}
-                    className={`text-[10px] md:text-[11px] mt-1 md:mt-1.5 truncate ${mutedText}`}
-                  >
-                    {LATE_RULE_SUBTEXT}
+                    {userMonthlyLateMinutes} <span className="text-sm font-sans font-semibold opacity-80">Menit</span>
                   </p>
                 </div>
 
-                <div className={`p-3 md:p-5 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}>
-                  <p className={`text-[11px] md:text-xs font-medium tracking-wide truncate ${mutedText}`}>
+                <div className={`p-4 md:p-5 rounded-3xl border flex flex-col justify-between min-w-0 liquid-card-hover ${surfaceCard}`}>
+                  <p className={`text-xs font-semibold tracking-tight truncate ${mutedText}`}>
                     Lokasi Terverifikasi
                   </p>
                   <p
                     data-testid="verified-hq-location-text"
-                    className="text-sm sm:text-lg md:text-xl font-bold font-display mt-1 md:mt-1.5 text-[#00B4D8] break-words whitespace-normal leading-tight"
+                    className="text-base sm:text-lg md:text-xl font-bold font-display mt-2 text-[#00B4D8] break-words whitespace-normal leading-tight"
                   >
                     {activeCurrentUserCheckIn?.mode === 'WFO'
                       ? 'WFO - HQ'
@@ -7916,9 +8387,6 @@ export default function App() {
                       : selectedWorkMode === 'WFO'
                       ? 'WFO - HQ'
                       : 'WFE - Event Venue'}
-                  </p>
-                  <p className="text-[10px] md:text-[11px] font-mono text-emerald-400 mt-1 md:mt-1.5 truncate">
-                    {attendanceExportTotals.totalHybridDays} Hari Hybrid
                   </p>
                 </div>
               </div>
@@ -7938,15 +8406,17 @@ export default function App() {
                   leaves={leaveRecords}
                   onReviewLeaveRequest={handleReviewLeaveRequest}
                   onSupervisorReviewLeaveRequest={handleSupervisorReviewLeaveRequest}
+                  onDeleteLeaveRequest={handleDeleteLeaveRequest}
+                  onVerifySickDoctorNote={handleVerifySickDoctorNote}
                   isDark={isDark}
                 />
               </div>
 
               {/* Check-In, Hybrid WFO<->WFE & Clock-Out Workbench */}
-              <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-6">
+              <div className="no-print grid grid-cols-1 lg:grid-cols-12 gap-3.5 md:gap-6 items-start">
                 {/* Left: Check-In HTML5 Camera/File Input + Hybrid WFO<->WFE & Clock-Out Controls */}
                 <div
-                  className={`lg:col-span-6 p-3.5 md:p-6 rounded-xl border space-y-3.5 md:space-y-5 min-w-0 ${surfaceCard}`}
+                  className={`lg:col-span-6 p-3.5 md:p-6 rounded-2xl border space-y-3 md:space-y-4 min-w-0 ${surfaceCard}`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <h2 className="text-base font-bold font-display">
@@ -8019,28 +8489,28 @@ export default function App() {
                     </div>
                   </div>
 
-                  {/* Read-Only Real-Time System Timestamp Info (Clean Structured Horizontal Layout) */}
+                  {/* Read-Only Real-Time System Timestamp Info (Compact 3-Col Grid on Mobile & Desktop) */}
                   <div
                     data-testid="realtime-attendance-timestamp-box"
-                    className={`p-3.5 rounded-xl border grid grid-cols-1 sm:grid-cols-3 gap-3 ${
+                    className={`p-2.5 sm:p-3.5 rounded-xl border grid grid-cols-3 gap-2 sm:gap-3 ${
                       isDark
                         ? 'bg-slate-950/90 border-slate-800'
                         : 'bg-slate-50 border-slate-200'
                     }`}
                   >
-                    <div>
-                      <span className={`block text-[11px] font-medium ${mutedText}`}>
+                    <div className="min-w-0">
+                      <span className={`block text-[10px] sm:text-[11px] font-medium truncate ${mutedText}`}>
                         Waktu Saat Ini
                       </span>
-                      <span className="text-xs font-bold font-mono text-[#00B4D8] mt-0.5 block">
+                      <span className="text-[11px] sm:text-xs font-bold font-mono text-[#00B4D8] mt-0.5 block truncate">
                         {liveClockHHMM} WIB
                       </span>
                     </div>
-                    <div>
-                      <span className={`block text-[11px] font-medium ${mutedText}`}>
+                    <div className="min-w-0">
+                      <span className={`block text-[10px] sm:text-[11px] font-medium truncate ${mutedText}`}>
                         Jam Check-In
                       </span>
-                      <span className="text-xs font-bold font-mono text-emerald-400 mt-0.5 block">
+                      <span className="text-[11px] sm:text-xs font-bold font-mono text-emerald-400 mt-0.5 block truncate">
                         {activeCurrentUserCheckIn?.checkInTime
                           ? `${activeCurrentUserCheckIn.checkInTime} WIB`
                           : todayCompletedUserAttendance?.checkInTime
@@ -8048,11 +8518,11 @@ export default function App() {
                           : '-'}
                       </span>
                     </div>
-                    <div>
-                      <span className={`block text-[11px] font-medium ${mutedText}`}>
+                    <div className="min-w-0">
+                      <span className={`block text-[10px] sm:text-[11px] font-medium truncate ${mutedText}`}>
                         Jam Clock-Out
                       </span>
-                      <span className="text-xs font-bold font-mono text-rose-400 mt-0.5 block">
+                      <span className="text-[11px] sm:text-xs font-bold font-mono text-rose-400 mt-0.5 block truncate">
                         {activeCurrentUserCheckIn?.checkOutTime
                           ? `${activeCurrentUserCheckIn.checkOutTime} WIB`
                           : todayCompletedUserAttendance?.checkOutTime
@@ -8082,7 +8552,7 @@ export default function App() {
                       )}
                     </div>
 
-                    {/* Hidden Native File Inputs */}
+                    {/* Hidden Native Front Camera Input (Only for camera hardware fallback — gallery upload removed) */}
                     <input
                       ref={checkInFileInputRef}
                       id="attendance-camera-file-input"
@@ -8092,21 +8562,11 @@ export default function App() {
                       capture="user"
                       disabled={isCheckInLocked || isSubmittingCheckIn}
                       onChange={handleAttendanceFileInputChange}
-                      className="hidden"
-                    />
-                    <input
-                      ref={checkInUploadInputRef}
-                      id="attendance-upload-file-input"
-                      data-testid="attendance-upload-file-input"
-                      type="file"
-                      accept="image/*"
-                      disabled={isCheckInLocked || isSubmittingCheckIn}
-                      onChange={handleAttendanceFileInputChange}
-                      className="hidden"
+                      className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
                     />
 
-                    {/* Distinct Split Buttons: Ambil Foto & Upload Foto */}
-                    <div className="grid grid-cols-2 gap-3">
+                    {/* Single Mandatory Live Camera Button (Gallery Upload Removed) */}
+                    <div>
                       <button
                         type="button"
                         data-testid="take-photo-btn"
@@ -8116,29 +8576,14 @@ export default function App() {
                           setCheckInInputTime(formatJakartaTimeHHMM(new Date()));
                           setIsPhotoModalOpen(true);
                         }}
-                        className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 border transition-all ${
+                        className={`w-full py-2.5 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 border transition-all cursor-pointer ${
                           isDark
                             ? 'bg-slate-900 border-slate-700 text-white hover:border-[#00B4D8] hover:bg-slate-800'
                             : 'bg-white border-slate-300 text-slate-800 hover:border-[#00B4D8] hover:bg-slate-50'
                         } disabled:opacity-50 disabled:cursor-not-allowed`}
                       >
-                        <Camera className="w-3.5 h-3.5 text-[#00B4D8]" />
-                        <span>Ambil Foto</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        data-testid="upload-photo-btn"
-                        disabled={isCheckInLocked || isSubmittingCheckIn}
-                        onClick={() => checkInUploadInputRef.current?.click()}
-                        className={`py-2 px-3 rounded-lg text-xs font-semibold flex items-center justify-center gap-2 border transition-all ${
-                          isDark
-                            ? 'bg-slate-900 border-slate-700 text-white hover:border-[#00B4D8] hover:bg-slate-800'
-                            : 'bg-white border-slate-300 text-slate-800 hover:border-[#00B4D8] hover:bg-slate-50'
-                        } disabled:opacity-50 disabled:cursor-not-allowed`}
-                      >
-                        <UploadCloud className="w-3.5 h-3.5 text-[#00B4D8]" />
-                        <span>Upload Foto</span>
+                        <Camera className="w-4 h-4 text-[#00B4D8]" />
+                        <span>Ambil Foto Kamera Langsung</span>
                       </button>
                     </div>
                   </div>
@@ -8151,34 +8596,6 @@ export default function App() {
                     >
                       <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                       <span>{checkInError}</span>
-                    </div>
-                  )}
-
-                  {/* Success UI State Banner & Locked Form Indicator */}
-                  {checkInSuccessData && (
-                    <div
-                      data-testid="checkin-success-banner"
-                      className="p-4 rounded-xl border border-emerald-500/40 bg-emerald-500/10 space-y-2"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-emerald-400 font-bold text-xs">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>
-                            Check-In {checkInSuccessData.mode} Berhasil Tercatat di Supabase
-                          </span>
-                        </div>
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-emerald-500/20 text-emerald-300">
-                          <Lock className="w-3 h-3" />
-                          <span>Form Terkunci</span>
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 leading-relaxed">
-                        Kehadiran <strong>{checkInSuccessData.email}</strong> ({checkInSuccessData.mode}) pada pukul{' '}
-                        <strong className="font-mono text-emerald-300">
-                          {checkInSuccessData.checkInTimeWib} WIB
-                        </strong>{' '}
-                        telah tersimpan. Form Check-In telah dikunci untuk mencegah absensi ganda (double-punching).
-                      </p>
                     </div>
                   )}
 
@@ -8318,17 +8735,17 @@ export default function App() {
                   )}
                 </div>
 
-                {/* Right: Side-by-Side Today's Check-In & Clock-Out Verification Preview */}
+                {/* Right: Horizontal Compact Check-In & Clock-Out Verification Preview */}
                 <div
-                  className={`lg:col-span-6 p-4 md:p-6 rounded-xl border flex flex-col justify-between min-w-0 ${surfaceCard}`}
+                  className={`lg:col-span-6 p-3.5 md:p-5 rounded-2xl border min-w-0 space-y-3 ${surfaceCard}`}
                 >
                   <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <h2 className="text-base font-bold font-display break-words">
+                    <div className="min-w-0">
+                      <h2 className="text-sm md:text-base font-bold font-display break-words">
                         Bukti Foto &amp; Lokasi (Check-In &amp; Clock-Out)
                       </h2>
-                      <p className={`text-xs mt-1 break-words ${mutedText}`}>
-                        Menampilkan foto selfie berwatermark serta titik koordinat GPS real-time saat masuk dan pulang.
+                      <p className={`text-[11px] mt-0.5 break-words ${mutedText}`}>
+                        Foto selfie berwatermark &amp; titik GPS masuk/pulang (klik foto untuk perbesar).
                       </p>
                     </div>
                     {(activeCurrentUserCheckIn ||
@@ -8342,7 +8759,7 @@ export default function App() {
                               activeCurrentUserCheckIn
                           )
                         }
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 hover:bg-[#00B4D8]/25 shrink-0 cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 hover:bg-[#00B4D8]/25 shrink-0 cursor-pointer"
                       >
                         Audit Penuh
                       </button>
@@ -8352,151 +8769,259 @@ export default function App() {
                   {capturedPhotoUrl ||
                   activeCurrentUserCheckIn?.photoDataUrl ||
                   todayCompletedUserAttendance?.photoDataUrl ? (
-                    <div className="mt-4 space-y-3">
+                    <div className="space-y-2.5">
+                      {/* Check-In Horizontal Compact Card */}
                       <div
-                        className={`grid gap-3 ${
-                          todayCompletedUserAttendance?.checkOutPhotoUrl
-                            ? 'grid-cols-1 sm:grid-cols-2'
-                            : 'grid-cols-1'
+                        className={`flex items-start gap-3 p-2.5 rounded-2xl border ${
+                          isDark
+                            ? 'bg-slate-950/85 border-slate-800'
+                            : 'bg-slate-50 border-slate-200'
                         }`}
                       >
-                        {/* Check-In Card */}
-                        <div className="rounded-xl border border-slate-700 bg-slate-950/90 p-2 space-y-1.5">
-                          <div className="flex items-center justify-between text-[10px] font-mono px-1">
-                            <span className="font-bold text-[#00B4D8]">
-                              CHECK-IN (
-                              {activeCurrentUserCheckIn?.checkInTime ||
-                                todayCompletedUserAttendance?.checkInTime ||
-                                checkInInputTime}{' '}
-                              WIB)
+                        <img
+                          src={
+                            activeCurrentUserCheckIn?.photoDataUrl ||
+                            todayCompletedUserAttendance?.photoDataUrl ||
+                            capturedPhotoUrl ||
+                            ''
+                          }
+                          alt="Watermarked Attendance Check-In"
+                          data-testid="checkin-inline-preview-img"
+                          referrerPolicy="no-referrer"
+                          onClick={() =>
+                            setSelectedAttendanceAuditLog(
+                              todayCompletedUserAttendance ||
+                                activeCurrentUserCheckIn
+                            )
+                          }
+                          className="w-24 h-32 sm:w-28 sm:h-36 object-cover rounded-xl shrink-0 cursor-pointer border border-slate-700/70 hover:border-[#00B4D8] transition-colors"
+                        />
+                        <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/30">
+                              CHECK-IN
                             </span>
-                            <span className="text-slate-400">
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
                               {activeCurrentUserCheckIn?.mode ||
                                 todayCompletedUserAttendance?.mode ||
                                 selectedWorkMode}
                             </span>
                           </div>
+
+                          <p className="text-sm font-bold font-mono text-[#00B4D8]">
+                            {activeCurrentUserCheckIn?.checkInTime ||
+                              todayCompletedUserAttendance?.checkInTime ||
+                              checkInInputTime}{' '}
+                            WIB
+                          </p>
+
+                          <p className={`text-[11px] leading-snug break-words line-clamp-3 ${mutedText}`}>
+                            <MapPin className="w-3 h-3 text-emerald-400 inline mr-1 -mt-0.5" />
+                            {activeCurrentUserCheckIn?.location_address ||
+                              todayCompletedUserAttendance?.location_address ||
+                              capturedWatermark ||
+                              'Lokasi GPS Terverifikasi'}
+                          </p>
+
+                          {capturedMapsLinks.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {capturedMapsLinks.map((lnk, idx) => (
+                                <a
+                                  key={idx}
+                                  href={lnk.uri}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#00B4D8] hover:underline"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>{lnk.title}</span>
+                                </a>
+                              ))}
+                            </div>
+                          ) : typeof (
+                              activeCurrentUserCheckIn?.latitude ??
+                              todayCompletedUserAttendance?.latitude
+                            ) === 'number' &&
+                            typeof (
+                              activeCurrentUserCheckIn?.longitude ??
+                              todayCompletedUserAttendance?.longitude
+                            ) === 'number' ? (
+                            <a
+                              href={`https://www.google.com/maps?q=${
+                                activeCurrentUserCheckIn?.latitude ??
+                                todayCompletedUserAttendance?.latitude
+                              },${
+                                activeCurrentUserCheckIn?.longitude ??
+                                todayCompletedUserAttendance?.longitude
+                              }`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-[#00B4D8] hover:underline"
+                            >
+                              <ExternalLink className="w-3 h-3" />
+                              <span>
+                                {(
+                                  activeCurrentUserCheckIn?.latitude ??
+                                  todayCompletedUserAttendance?.latitude
+                                )?.toFixed(5)}
+                                ,{' '}
+                                {(
+                                  activeCurrentUserCheckIn?.longitude ??
+                                  todayCompletedUserAttendance?.longitude
+                                )?.toFixed(5)}
+                              </span>
+                            </a>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {/* Clock-Out Horizontal Compact Card */}
+                      {todayCompletedUserAttendance?.checkOutPhotoUrl && (
+                        <div
+                          className={`flex items-start gap-3 p-2.5 rounded-2xl border ${
+                            isDark
+                              ? 'bg-slate-950/85 border-emerald-500/35'
+                              : 'bg-emerald-50/50 border-emerald-200'
+                          }`}
+                        >
                           <img
-                            src={
-                              activeCurrentUserCheckIn?.photoDataUrl ||
-                              todayCompletedUserAttendance?.photoDataUrl ||
-                              capturedPhotoUrl ||
-                              ''
-                            }
-                            alt="Watermarked Attendance Check-In"
-                            data-testid="checkin-inline-preview-img"
+                            src={todayCompletedUserAttendance.checkOutPhotoUrl}
+                            alt="Watermarked Attendance Clock-Out"
+                            data-testid="checkout-inline-preview-img"
                             referrerPolicy="no-referrer"
                             onClick={() =>
                               setSelectedAttendanceAuditLog(
-                                todayCompletedUserAttendance ||
-                                  activeCurrentUserCheckIn
+                                todayCompletedUserAttendance
                               )
                             }
-                            className="w-full max-h-60 object-contain rounded-lg block mx-auto cursor-pointer"
+                            className="w-24 h-32 sm:w-28 sm:h-36 object-cover rounded-xl shrink-0 cursor-pointer border border-emerald-500/40 hover:border-emerald-400 transition-colors"
                           />
-                        </div>
-
-                        {/* Clock-Out Card (shown when today's attendance has completed Clock-Out) */}
-                        {todayCompletedUserAttendance?.checkOutPhotoUrl && (
-                          <div className="rounded-xl border border-emerald-500/40 bg-slate-950/90 p-2 space-y-1.5">
-                            <div className="flex items-center justify-between text-[10px] font-mono px-1">
-                              <span className="font-bold text-emerald-400">
-                                CLOCK-OUT (
-                                {todayCompletedUserAttendance.checkOutTime} WIB)
+                          <div className="min-w-0 flex-1 space-y-1.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-400 border border-emerald-500/35">
+                                CLOCK-OUT
                               </span>
-                              <span className="text-emerald-300">VERIFIED</span>
+                              <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-800 text-emerald-300">
+                                VERIFIED
+                              </span>
                             </div>
-                            <img
-                              src={todayCompletedUserAttendance.checkOutPhotoUrl}
-                              alt="Watermarked Attendance Clock-Out"
-                              data-testid="checkout-inline-preview-img"
-                              referrerPolicy="no-referrer"
-                              onClick={() =>
-                                setSelectedAttendanceAuditLog(
-                                  todayCompletedUserAttendance
-                                )
-                              }
-                              className="w-full max-h-60 object-contain rounded-lg block mx-auto cursor-pointer"
-                            />
-                          </div>
-                        )}
-                      </div>
 
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-mono text-[#00B4D8]">
-                          Mode:{' '}
-                          {activeCurrentUserCheckIn?.mode ||
-                            todayCompletedUserAttendance?.mode ||
-                            selectedWorkMode}{' '}
-                          · In:{' '}
-                          {activeCurrentUserCheckIn?.checkInTime ||
-                            todayCompletedUserAttendance?.checkInTime ||
-                            checkInInputTime}{' '}
-                          WIB
-                          {todayCompletedUserAttendance?.checkOutTime
-                            ? ` · Out: ${todayCompletedUserAttendance.checkOutTime} WIB`
-                            : ''}
-                        </span>
-                        {capturedMapsLinks.map((lnk, idx) => (
-                          <a
-                            key={idx}
-                            href={lnk.uri}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[#00B4D8] hover:underline"
-                          >
-                            <ExternalLink className="w-3.5 h-3.5" />
-                            <span>{lnk.title}</span>
-                          </a>
-                        ))}
-                      </div>
+                            <p className="text-sm font-bold font-mono text-emerald-400">
+                              {todayCompletedUserAttendance.checkOutTime} WIB
+                            </p>
+
+                            <p className={`text-[11px] leading-snug break-words line-clamp-3 ${mutedText}`}>
+                              <MapPin className="w-3 h-3 text-emerald-400 inline mr-1 -mt-0.5" />
+                              {todayCompletedUserAttendance.check_out_location_address ||
+                                todayCompletedUserAttendance.location_address ||
+                                'Lokasi Clock-Out Terverifikasi'}
+                            </p>
+
+                            {typeof todayCompletedUserAttendance.check_out_lat ===
+                              'number' &&
+                              typeof todayCompletedUserAttendance.check_out_lng ===
+                                'number' && (
+                                <a
+                                  href={`https://www.google.com/maps?q=${todayCompletedUserAttendance.check_out_lat},${todayCompletedUserAttendance.check_out_lng}`}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold text-emerald-400 hover:underline"
+                                >
+                                  <ExternalLink className="w-3 h-3" />
+                                  <span>
+                                    {todayCompletedUserAttendance.check_out_lat.toFixed(
+                                      5
+                                    )}
+                                    ,{' '}
+                                    {todayCompletedUserAttendance.check_out_lng.toFixed(
+                                      5
+                                    )}
+                                  </span>
+                                </a>
+                              )}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div
-                      className={`mt-4 h-52 rounded-xl border border-dashed flex flex-col items-center justify-center p-4 md:p-6 text-center ${
+                      className={`py-6 px-4 rounded-2xl border border-dashed flex flex-col items-center justify-center text-center ${
                         isDark
                           ? 'border-slate-800 bg-slate-950/50'
                           : 'border-slate-300 bg-slate-50'
                       }`}
                     >
-                      <Camera className="w-8 h-8 text-[#00B4D8] mb-2" />
+                      <Camera className="w-7 h-7 text-[#00B4D8] mb-1.5" />
                       <p className="text-xs font-semibold">
                         Belum Ada Bukti Foto Check-In Hari Ini
                       </p>
                       <p className={`text-[11px] mt-1 max-w-sm break-words ${mutedText}`}>
-                        Unggah foto kehadiran atau klik tombol <strong>Check-In</strong> untuk merekam kehadiran dengan waktu sistem real-time.
+                        Klik <strong>Ambil Foto Kamera Langsung</strong> untuk merekam kehadiran hari ini.
                       </p>
                     </div>
                   )}
                 </div>
               </div>
 
-              {/* Strictly Filtered Monthly Timesheet Log Table with Regular Hours & Overtime Hours */}
-              <section className={`no-print p-4 md:p-6 rounded-xl border min-w-0 ${surfaceCard}`}>
-                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-4">
-                  <div className="min-w-0">
-                    <h2 className="text-base font-bold font-display break-words">
-                      Tabel Rekap Absensi, Total Jam Kerja &amp; Jam Lembur —{' '}
-                      {targetAttendanceEmployee.name}
-                    </h2>
+              {/* Strictly Filtered Monthly Timesheet Log Table with Regular Hours & Overtime Hours (Collapsible Accordion) */}
+              <section className={`no-print rounded-3xl border min-w-0 overflow-hidden ${surfaceCard}`}>
+                <button
+                  type="button"
+                  data-testid="attendance-recap-accordion-toggle"
+                  aria-expanded={isAttendanceRecapOpen}
+                  onClick={() => setIsAttendanceRecapOpen((prev) => !prev)}
+                  className={`w-full p-4 md:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-left transition-colors cursor-pointer ${
+                    isDark ? 'hover:bg-slate-800/35' : 'hover:bg-slate-50/90'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm md:text-base font-bold font-display break-words">
+                        Rekap Absensi &amp; Lembur — {targetAttendanceEmployee.name}
+                      </h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border ${
+                          isDark
+                            ? 'bg-slate-800/80 border-slate-700 text-slate-200'
+                            : 'bg-slate-100 border-slate-300 text-slate-700'
+                        }`}
+                      >
+                        {privateUserAttendanceLogs.length} Entri
+                      </span>
+                    </div>
                     <p className={`text-xs break-words ${mutedText}`}>
-                      Periode <strong className="font-mono text-[#00B4D8]">{selectedAttendancePeriod.label}</strong> · Menampilkan {privateUserAttendanceLogs.length} baris absensi milik{' '}
-                      <strong>{targetAttendanceEmployee.name}</strong> · Total Jam Kerja:{' '}
-                      <strong className="font-mono text-[#00B4D8]">
-                        {attendanceExportTotals.totalRegularHours} Jam
-                      </strong>{' '}
-                      · Total {OVERTIME_RULE_LABEL}:{' '}
-                      <strong className="font-mono text-emerald-400">
-                        {attendanceExportTotals.totalOvertimeHours} Jam
-                      </strong>
+                      Periode <strong className="font-mono text-[#00B4D8]">{selectedAttendancePeriod.label}</strong>
+                      <span className="hidden sm:inline"> · Weekday &gt;=20:00 · Weekend &gt;=17:00</span>
                     </p>
                   </div>
-                  <span className="text-xs font-mono tabular-nums text-[#00B4D8] shrink-0">
-                    Weekday &gt;=20:00 · Weekend &gt;=17:00
-                  </span>
-                </div>
+                  <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-[#00B4D8]/12 text-[#00B4D8] border border-[#00B4D8]/30 tabular-nums">
+                        Kerja: {attendanceExportTotals.totalRegularHours} Jam
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full text-[11px] font-mono font-bold bg-emerald-500/12 text-emerald-500 border border-emerald-500/30 tabular-nums">
+                        Lembur: {attendanceExportTotals.totalOvertimeHours} Jam
+                      </span>
+                    </div>
+                    <ChevronDown
+                      className={`w-4 h-4 shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        mutedText
+                      } ${isAttendanceRecapOpen ? 'rotate-180' : ''}`}
+                    />
+                  </div>
+                </button>
 
-                {privateUserAttendanceLogs.length === 0 ? (
+                <div
+                  className="liquid-accordion-grid"
+                  data-open={isAttendanceRecapOpen ? 'true' : 'false'}
+                >
+                  <div className="liquid-accordion-inner">
+                    <div
+                      className={`px-4 pb-4 pt-3 md:px-6 md:pb-6 md:pt-4 border-t ${
+                        isDark ? 'border-slate-800/80' : 'border-slate-200/80'
+                      }`}
+                    >
+                      {privateUserAttendanceLogs.length === 0 ? (
                   <div
                     data-testid="attendance-empty-blank-slate"
                     className="my-4 p-6 md:p-8 rounded-xl border border-dashed border-slate-700/60 text-center space-y-2"
@@ -8510,11 +9035,98 @@ export default function App() {
                     </p>
                   </div>
                 ) : (
-                  <div className="overflow-x-auto w-full">
-                    <table
-                      data-testid="private-attendance-table"
-                      className="w-full text-left border-collapse text-xs md:text-sm min-w-[740px]"
-                    >
+                  <>
+                    {/* Mobile Card List (< 768px) — Zero Horizontal Scroll */}
+                    <div className="md:hidden space-y-2.5">
+                      {privateUserAttendanceLogs.map((rawLog) => {
+                        const log = recalculateAttendanceRecordMetrics(rawLog);
+                        const regHrs =
+                          typeof log.regularHours === 'number' && log.regularHours > 0
+                            ? log.regularHours
+                            : calculateRegularWorkingHours(
+                                log.checkInTime,
+                                log.checkOutTime,
+                                log.date
+                              );
+                        const officialStatus = formatOfficialAttendanceStatus(log);
+                        const jamInFormatted = formatAttendanceJamInWithLate(log);
+                        const statusBadgeCls =
+                          officialStatus === 'Alpa'
+                            ? 'bg-rose-500/20 text-rose-400 border-rose-500/40'
+                            : officialStatus === 'OFF / CUTI'
+                            ? 'bg-amber-500/20 text-amber-400 border-amber-500/40'
+                            : officialStatus === 'Sakit'
+                            ? 'bg-purple-500/20 text-purple-300 border-purple-500/40'
+                            : officialStatus === 'Tukar Off'
+                            ? 'bg-teal-500/20 text-teal-300 border-teal-500/40'
+                            : officialStatus === 'Izin Urgent' ||
+                              officialStatus === 'Izin Telat'
+                            ? 'bg-sky-500/20 text-sky-300 border-sky-500/40'
+                            : 'bg-emerald-500/15 text-[#00B4D8] border-[#00B4D8]/30';
+                        return (
+                          <div
+                            key={`mob_att_${log.id}`}
+                            className={`p-3.5 rounded-2xl border space-y-2 text-xs ${
+                              isDark
+                                ? 'bg-slate-950/75 border-slate-800'
+                                : 'bg-slate-50 border-slate-200'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono font-bold text-[#00B4D8]">
+                                {formatIndonesianDateWithDay(log.date, 'short')}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full border text-[10px] font-mono font-bold ${statusBadgeCls}`}
+                              >
+                                {officialStatus}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                              <div>
+                                <span className={mutedText}>In: </span>
+                                <strong className={log.lateMinutes > 0 ? 'text-rose-400' : ''}>
+                                  {jamInFormatted}
+                                </strong>
+                              </div>
+                              <div>
+                                <span className={mutedText}>Out: </span>
+                                <strong>{log.checkOutTime || 'Active'}</strong>
+                              </div>
+                            </div>
+                            <p className="text-[11px] font-mono text-[#00B4D8]">
+                              Kerja: {regHrs > 0 ? `${regHrs} Jam` : '-'}
+                              {log.overtimeHours > 0
+                                ? ` · Lembur +${log.overtimeHours} Jam`
+                                : ''}
+                            </p>
+                            <p className={`text-[11px] break-words ${mutedText}`}>
+                              {getAttendanceJobDescription(log)}
+                            </p>
+                            {(log.photoDataUrl ||
+                              log.checkOutPhotoUrl ||
+                              typeof log.latitude === 'number' ||
+                              typeof log.check_out_lat === 'number') && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAttendanceAuditLog(log)}
+                                className="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-[#00B4D8]/15 text-[#00B4D8] border border-[#00B4D8]/35 inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <MapPin className="w-3 h-3" />
+                                <span>Lihat Bukti &amp; Audit In/Out</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Desktop Table (>= 768px) */}
+                    <div className="hidden md:block overflow-x-auto w-full">
+                      <table
+                        data-testid="private-attendance-table"
+                        className="w-full text-left border-collapse text-xs md:text-sm min-w-[740px]"
+                      >
                       <thead>
                         <tr
                           className={`border-b ${
@@ -8574,7 +9186,7 @@ export default function App() {
                           return (
                             <tr key={log.id}>
                               <td className="py-2.5 px-3 font-mono tabular-nums whitespace-nowrap">
-                                {log.date}
+                                {formatIndonesianDateWithDay(log.date, 'short')}
                               </td>
                               <td className="py-2.5 px-3 font-semibold whitespace-normal break-words">
                                 <span
@@ -8751,8 +9363,12 @@ export default function App() {
                         </tr>
                       </tfoot>
                     </table>
-                  </div>
+                    </div>
+                  </>
                 )}
+                    </div>
+                  </div>
+                </div>
               </section>
             </div>
           )}
@@ -8781,6 +9397,8 @@ export default function App() {
               onOpenCreateEventModal={handleOpenCreatePcEventModal}
               onMarkEventCompleted={handleMarkEventCompleted}
               onTopUpEventBudget={handleTopUpPettyCashEvent}
+              onEditTopUpEntry={handleEditPettyCashTopUp}
+              onDeleteTopUpEntry={handleDeletePettyCashTopUp}
               onDownloadExcel={handleDownloadPettyCashExcel}
               onDownloadPdf={handleDownloadPettyCashPDF}
               onSubmitExpense={handleSubmitPettyCashFromScanner}
@@ -8815,6 +9433,9 @@ export default function App() {
               leaveRecords={leaveRecords}
               calendarEvents={calendarEvents}
               onReviewLeaveRequest={handleReviewLeaveRequest}
+              onSupervisorReviewLeaveRequest={handleSupervisorReviewLeaveRequest}
+              onDeleteLeaveRequest={handleDeleteLeaveRequest}
+              onVerifySickDoctorNote={handleVerifySickDoctorNote}
             />
           )}
 
@@ -8863,6 +9484,7 @@ export default function App() {
               onAddTask={handleAddWorkTask}
               onToggleTask={handleToggleWorkTask}
               onUpdateTask={handleUpdateWorkTask}
+              onDeleteTask={handleDeleteWorkTask}
               onOpenCalendarTab={() => setActiveTab('leave')}
               isDark={isDark}
             />
@@ -9384,6 +10006,7 @@ export default function App() {
         currentUser={currentUser}
         leaves={leaveRecords}
         onSubmitRequest={handleCreateLeaveRequestFromModal}
+        onUploadSickDoctorNote={handleUploadSickDoctorNote}
         isDark={isDark}
       />
 

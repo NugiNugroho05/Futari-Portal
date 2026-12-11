@@ -1,22 +1,26 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { motion } from 'framer-motion';
 import {
   CheckSquare,
   Square,
-  PlusCircle,
-  UserCheck,
-  ShieldCheck,
-  Lock,
+  Plus,
+  Search,
+  LayoutGrid,
+  List,
   Pencil,
   Check,
   X,
-  ChevronDown,
+  Calendar,
+  ArrowRight,
+  Lock,
+  Trash2,
 } from 'lucide-react';
 import { supabase } from '../supabaseClient';
 import {
   WorkTaskItem,
   StaffMemberRecord,
   canModifyWorkTask,
+  canDeleteWorkTask,
+  formatIndonesianDateWithDay,
   isDirectReportOf,
   hasGlobalRoleAccess,
   toLocalDateKey,
@@ -52,8 +56,21 @@ interface TasksManagementTabProps {
       notes?: string;
     }
   ) => void;
+  onDeleteTask?: (taskId: string) => Promise<void> | void;
   onOpenCalendarTab?: () => void;
   isDark: boolean;
+}
+
+type TaskColumnKey = 'TODO' | 'IN_PROGRESS' | 'DONE';
+
+const IN_PROGRESS_STORAGE_KEY = 'futari_task_inprogress_ids_v1';
+
+function getInitials(name: string): string {
+  const parts = (name || 'K').trim().split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return (parts[0].slice(0, 2) || 'K').toUpperCase();
 }
 
 export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
@@ -63,9 +80,9 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
   onAddTask,
   onToggleTask,
   onUpdateTask,
+  onDeleteTask,
   isDark,
 }) => {
-  // Dynamically fetch users from Supabase `personnel` table
   const [personnelUsers, setPersonnelUsers] = useState<
     Array<{ id: any; name: string; email: string; role: string; division?: string }>
   >([]);
@@ -79,9 +96,6 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
           .order('name', { ascending: true });
         if (!error && Array.isArray(data) && data.length > 0) {
           setPersonnelUsers(data);
-          if (!assignedToInput && data[0]?.email) {
-            setAssignedToInput(data[0].email);
-          }
         }
       } catch (err) {
         console.warn('Error fetching personnel for tasks:', err);
@@ -97,6 +111,7 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
         email: p.email,
         name: p.name,
         role: p.role,
+        division: p.division || '',
       }));
     }
     return staffList.map((s) => ({
@@ -104,21 +119,46 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
       email: s.email,
       name: s.name,
       role: s.role,
+      division: s.divisionLabel || String(s.division || ''),
     }));
   }, [personnelUsers, staffList]);
 
-  // Real-time default deadline = 2 days from now
   const defaultDeadline = (() => {
     const d = new Date();
     d.setDate(d.getDate() + 2);
     return toLocalDateKey(d);
   })();
 
-  // Form State mapped directly to Supabase `tasks` schema:
-  // 'Nama Pekerjaan' -> title
-  // 'Personel Pelaksana' -> assigned_to (email)
-  // 'Catatan' -> description
-  // 'Tenggat Waktu' -> due_date
+  // Header Controls State
+  const [viewMode, setViewMode] = useState<'BOARD' | 'LIST'>('BOARD');
+  const [quickFilter, setQuickFilter] = useState<'ALL' | 'MINE'>('ALL');
+  const [selectedDivisionFilter, setSelectedDivisionFilter] =
+    useState<string>('ALL');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
+  // In-Progress local stage tracking for Kanban Board
+  const [inProgressIds, setInProgressIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = window.localStorage.getItem(IN_PROGRESS_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const updateInProgressIds = (next: string[]) => {
+    setInProgressIds(next);
+    try {
+      window.localStorage.setItem(IN_PROGRESS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
+
+  // Add Task Modal State
+  const [isAddTaskModalOpen, setIsAddTaskModalOpen] = useState<boolean>(false);
   const [taskTitleInput, setTaskTitleInput] = useState<string>('');
   const [assignedToInput, setAssignedToInput] = useState<string>(
     currentUser.email || ''
@@ -142,17 +182,145 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
   const [editAssignedTo, setEditAssignedTo] = useState<string>('');
   const [editDueDate, setEditDueDate] = useState<string>('');
   const [editDescription, setEditDescription] = useState<string>('');
-
-  // Filter state
-  const [filterMode, setFilterMode] = useState<'ACTIVE' | 'ALL' | 'COMPLETED' | 'MINE'>(
-    'ACTIVE'
-  );
-  const [isMobileTaskFormOpen, setIsMobileTaskFormOpen] = useState<boolean>(false);
+  const [confirmDeleteTask, setConfirmDeleteTask] =
+    useState<WorkTaskItem | null>(null);
 
   const surfaceCard = isDark
-    ? 'bg-slate-900/60 backdrop-blur-md border border-slate-700/50 shadow-2xl text-slate-100'
-    : 'bg-white/70 backdrop-blur-md border border-white/40 shadow-lg text-slate-900';
-  const mutedText = isDark ? 'text-slate-300' : 'text-slate-600';
+    ? 'bg-slate-900/70 backdrop-blur-md border border-slate-800 text-slate-100 shadow-xl'
+    : 'bg-white border border-slate-200 text-slate-900 shadow-sm';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+
+  const isGlobalUser = hasGlobalRoleAccess(currentUser);
+
+  const rbacVisibleTasks = useMemo(() => {
+    if (isGlobalUser) return tasks;
+    const userEmail = (currentUser.email || '').trim().toLowerCase();
+    return tasks.filter((t) => {
+      const taskEmail = (t.assigned_to || '').trim().toLowerCase();
+      if (
+        t.assigneeId === currentUser.staffId ||
+        t.creatorId === currentUser.staffId
+      ) {
+        return true;
+      }
+      if (taskEmail && taskEmail === userEmail) return true;
+      const assignee = staffList.find(
+        (s) =>
+          s.staffId === t.assigneeId ||
+          (taskEmail && s.email.toLowerCase() === taskEmail)
+      );
+      return Boolean(assignee && isDirectReportOf(assignee, currentUser));
+    });
+  }, [tasks, currentUser, staffList, isGlobalUser]);
+
+  const resolveAssigneeProfile = (task: WorkTaskItem) => {
+    const taskEmail = (task.assigned_to || '').trim().toLowerCase();
+    const fromStaff = staffList.find(
+      (s) =>
+        s.staffId === task.assigneeId ||
+        (taskEmail && s.email.toLowerCase() === taskEmail)
+    );
+    if (fromStaff) {
+      return {
+        name: fromStaff.name,
+        division: fromStaff.divisionLabel || String(fromStaff.division || 'Operasional'),
+        role: fromStaff.role,
+      };
+    }
+    const fromPersonnel = availableAssignees.find(
+      (a) =>
+        a.id === task.assigneeId ||
+        (taskEmail && a.email.toLowerCase() === taskEmail)
+    );
+    if (fromPersonnel) {
+      return {
+        name: fromPersonnel.name,
+        division: fromPersonnel.division || 'Operasional',
+        role: fromPersonnel.role,
+      };
+    }
+    return {
+      name: task.assigneeName || 'Tim Futari',
+      division: 'Operasional',
+      role: '-',
+    };
+  };
+
+  const divisionOptions = useMemo(() => {
+    const set = new Set<string>();
+    rbacVisibleTasks.forEach((t) => {
+      const prof = resolveAssigneeProfile(t);
+      if (prof.division) set.add(prof.division);
+    });
+    return Array.from(set).sort();
+  }, [rbacVisibleTasks, staffList, availableAssignees]);
+
+  const filteredTasks = useMemo(() => {
+    const userEmail = (currentUser.email || '').trim().toLowerCase();
+    const q = searchQuery.trim().toLowerCase();
+    return rbacVisibleTasks.filter((t) => {
+      if (quickFilter === 'MINE') {
+        const taskEmail = (t.assigned_to || '').trim().toLowerCase();
+        const isMine =
+          t.assigneeId === currentUser.staffId ||
+          t.creatorId === currentUser.staffId ||
+          (userEmail && taskEmail === userEmail);
+        if (!isMine) return false;
+      }
+      const prof = resolveAssigneeProfile(t);
+      if (
+        selectedDivisionFilter !== 'ALL' &&
+        prof.division !== selectedDivisionFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        (t.title || t.taskName || '').toLowerCase().includes(q) ||
+        (t.description || t.notes || '').toLowerCase().includes(q) ||
+        prof.name.toLowerCase().includes(q) ||
+        prof.division.toLowerCase().includes(q)
+      );
+    });
+  }, [
+    rbacVisibleTasks,
+    quickFilter,
+    selectedDivisionFilter,
+    searchQuery,
+    currentUser,
+  ]);
+
+  const getTaskColumn = (task: WorkTaskItem): TaskColumnKey => {
+    if (task.completed || task.is_completed) return 'DONE';
+    if (inProgressIds.includes(task.id)) return 'IN_PROGRESS';
+    return 'TODO';
+  };
+
+  const moveTaskToColumn = (task: WorkTaskItem, targetCol: TaskColumnKey) => {
+    if (!canModifyWorkTask(currentUser, task, staffList)) return;
+    const isCurrentlyDone = Boolean(task.completed || task.is_completed);
+
+    if (targetCol === 'DONE') {
+      if (!isCurrentlyDone) {
+        onToggleTask(task.id);
+      }
+      if (inProgressIds.includes(task.id)) {
+        updateInProgressIds(inProgressIds.filter((id) => id !== task.id));
+      }
+      return;
+    }
+
+    if (isCurrentlyDone) {
+      onToggleTask(task.id);
+    }
+    if (targetCol === 'IN_PROGRESS') {
+      if (!inProgressIds.includes(task.id)) {
+        updateInProgressIds([...inProgressIds, task.id]);
+      }
+    } else {
+      updateInProgressIds(inProgressIds.filter((id) => id !== task.id));
+    }
+  };
 
   const handleCreateTaskSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -185,7 +353,7 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
 
     setTaskTitleInput('');
     setDescriptionInput('');
-    setIsMobileTaskFormOpen(false);
+    setIsAddTaskModalOpen(false);
   };
 
   const handleStartEdit = (task: WorkTaskItem) => {
@@ -193,7 +361,9 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
     setEditingTaskId(task.id);
     setEditTitle(task.title || task.taskName);
     setEditAssignedTo(task.assigned_to || task.assigneeId);
-    setEditDueDate(task.due_date ? task.due_date.split('T')[0] : task.deadlineDate);
+    setEditDueDate(
+      task.due_date ? task.due_date.split('T')[0] : task.deadlineDate
+    );
     setEditDescription(task.description || task.notes || '');
   };
 
@@ -212,505 +382,789 @@ export const TasksManagementTab: React.FC<TasksManagementTabProps> = ({
     setEditingTaskId(null);
   };
 
-  const getEditPermissionReason = (task: WorkTaskItem): string => {
-    const userEmail = (currentUser.email || '').trim().toLowerCase();
-    const taskAssigned = (task.assigned_to || task.assigneeId || '').toLowerCase();
-    if (userEmail === taskAssigned || currentUser.staffId === task.assigneeId) {
-      return 'Personel Pelaksana';
+  const columnsMeta: Array<{
+    key: TaskColumnKey;
+    label: string;
+    dotColor: string;
+    badgeBg: string;
+  }> = [
+    {
+      key: 'TODO',
+      label: 'To-Do',
+      dotColor: 'bg-slate-400',
+      badgeBg: 'bg-slate-500/15 text-slate-400 border-slate-500/30',
+    },
+    {
+      key: 'IN_PROGRESS',
+      label: 'In Progress',
+      dotColor: 'bg-amber-400',
+      badgeBg: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+    },
+    {
+      key: 'DONE',
+      label: 'Done',
+      dotColor: 'bg-emerald-400',
+      badgeBg: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
+    },
+  ];
+
+  const getDivisionPillStyle = (divName: string) => {
+    const lower = divName.toLowerCase();
+    if (lower.includes('design') || lower.includes('digital')) {
+      return 'bg-purple-500/15 text-purple-400 border-purple-500/30';
     }
-    if (currentUser.staffId === task.creatorId) {
-      return 'Pembuat Tugas';
+    if (lower.includes('finance')) {
+      return 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30';
     }
-    const assignee = staffList.find(
-      (s) => s.staffId === task.assigneeId || s.email.toLowerCase() === taskAssigned
-    );
-    if (assignee && isDirectReportOf(assignee, currentUser)) {
-      return `Direct Supervisor`;
+    if (lower.includes('hrd')) {
+      return 'bg-rose-500/15 text-rose-400 border-rose-500/30';
     }
-    return 'Read-Only';
+    if (lower.includes('project') || lower.includes('pm')) {
+      return 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+    }
+    return 'bg-[#00B4D8]/15 text-[#00B4D8] border-[#00B4D8]/30';
   };
 
-  const isGlobalUser = hasGlobalRoleAccess(currentUser);
-
-  // Strict RBAC: Global roles (Executive, Finance, Digital) see all tasks.
-  // Restricted roles (PM, Design, Multimedia, TL, PIC) see ONLY tasks assigned to themselves, created by them, or assigned to direct reports.
-  const rbacVisibleTasks = useMemo(() => {
-    if (isGlobalUser) return tasks;
-
-    const userEmail = (currentUser.email || '').trim().toLowerCase();
-    return tasks.filter((t) => {
-      const taskEmail = (t.assigned_to || '').trim().toLowerCase();
-      // Assigned to self or created by self
-      if (t.assigneeId === currentUser.staffId || t.creatorId === currentUser.staffId) return true;
-      if (taskEmail && taskEmail === userEmail) return true;
-
-      // Assigned to a direct report
-      const assignee = staffList.find(
-        (s) => s.staffId === t.assigneeId || (taskEmail && s.email.toLowerCase() === taskEmail)
-      );
-      if (assignee && isDirectReportOf(assignee, currentUser)) {
-        return true;
-      }
-      return false;
-    });
-  }, [tasks, currentUser, staffList, isGlobalUser]);
-
-  const filteredTasks = rbacVisibleTasks.filter((t) => {
-    if (filterMode === 'ACTIVE') {
-      return !t.completed && !t.is_completed;
-    }
-    if (filterMode === 'COMPLETED') {
-      return t.completed || Boolean(t.is_completed);
-    }
-    if (filterMode === 'MINE') {
-      const userEmail = (currentUser.email || '').trim().toLowerCase();
-      const taskEmail = (t.assigned_to || '').trim().toLowerCase();
-      return (
-        t.assigneeId === currentUser.staffId ||
-        t.creatorId === currentUser.staffId ||
-        (taskEmail && taskEmail === userEmail)
-      );
-    }
-    return true;
-  });
-
-  const activeCount = rbacVisibleTasks.filter((t) => !t.completed && !t.is_completed).length;
-  const completedCount = rbacVisibleTasks.filter((t) => t.completed || Boolean(t.is_completed)).length;
-
   return (
-    <motion.div
-      initial={{ opacity: 0, y: 8 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.25 }}
-      className="space-y-3.5 md:space-y-6"
-      data-testid="tasks-management-tab"
-    >
-      {/* Clean Header Banner + Mobile Collapsible CTA */}
-      <div className={`p-3.5 md:p-6 rounded-2xl border min-w-0 ${surfaceCard}`}>
-        <div className="flex items-center justify-between gap-2.5">
-          <h1 className="text-lg md:text-2xl font-bold font-display break-words">
-            Jobdesk
-          </h1>
-
-          {/* Mobile CTA Button: opens collapsible Add Task Form so Task List is immediately on screen */}
-          <button
-            type="button"
-            data-testid="mobile-toggle-create-task-btn"
-            onClick={() => setIsMobileTaskFormOpen((prev) => !prev)}
-            className="md:hidden px-3 py-2 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-md flex items-center gap-1.5 shrink-0 cursor-pointer"
-          >
-            <PlusCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {isMobileTaskFormOpen ? 'Tutup Form' : '+ Tambah Pekerjaan'}
+    <div className="space-y-5 liquid-enter">
+      {/* Taskly Top Control Bar */}
+      <div className={`p-4 sm:p-5 rounded-3xl ${surfaceCard} space-y-3.5`}>
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div>
+            <span className="text-[11px] font-mono uppercase tracking-wider text-[#00B4D8] font-semibold">
+              Jobdesk &amp; Operational Board
             </span>
-            <ChevronDown
-              className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                isMobileTaskFormOpen ? 'rotate-180' : ''
+            <h1 className="text-lg sm:text-xl font-bold font-display">
+              Workspace Tugas Tim
+            </h1>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search Bar */}
+            <div className="relative flex-1 sm:flex-initial sm:w-56">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari tugas atau pelaksana..."
+                className={`w-full pl-8 pr-3 py-2 rounded-xl text-xs border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-800 text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              />
+            </div>
+
+            {/* View Switcher: Board View vs List View */}
+            <div
+              className={`inline-flex rounded-xl p-0.5 border ${
+                isDark
+                  ? 'bg-slate-950 border-slate-800'
+                  : 'bg-slate-100 border-slate-200'
               }`}
-            />
-          </button>
+            >
+              <button
+                type="button"
+                data-testid="jobdesk-board-view-btn"
+                onClick={() => setViewMode('BOARD')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 liquid-spring cursor-pointer ${
+                  viewMode === 'BOARD'
+                    ? 'bg-[#0277BD] text-white shadow-sm'
+                    : mutedText
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5" />
+                <span>Board View</span>
+              </button>
+              <button
+                type="button"
+                data-testid="jobdesk-list-view-btn"
+                onClick={() => setViewMode('LIST')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 liquid-spring cursor-pointer ${
+                  viewMode === 'LIST'
+                    ? 'bg-[#0277BD] text-white shadow-sm'
+                    : mutedText
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                <span>List View</span>
+              </button>
+            </div>
+
+            {/* Primary CTA: + Tambah Tugas */}
+            <button
+              type="button"
+              data-testid="open-add-task-modal-btn"
+              onClick={() => {
+                setFormError('');
+                setIsAddTaskModalOpen(true);
+              }}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 shadow-md inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span>+ Tambah Tugas</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Quick Filter Pills */}
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {(
+            [
+              { key: 'ALL', label: `Semua (${rbacVisibleTasks.length})` },
+              { key: 'MINE', label: 'Tugas Saya' },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.key}
+              type="button"
+              onClick={() => setQuickFilter(pill.key)}
+              className={`px-3 py-1 rounded-full text-xs font-semibold border liquid-spring cursor-pointer ${
+                quickFilter === pill.key
+                  ? 'bg-[#00B4D8] text-slate-950 border-[#00B4D8]'
+                  : isDark
+                  ? 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+              }`}
+            >
+              {pill.label}
+            </button>
+          ))}
+
+          <select
+            aria-label="Filter Tugas per Divisi"
+            value={selectedDivisionFilter}
+            onChange={(e) => setSelectedDivisionFilter(e.target.value)}
+            className={`px-3 py-1 rounded-full text-xs font-semibold border focus:outline-none focus:ring-2 focus:ring-[#00B4D8] ${
+              isDark
+                ? 'bg-slate-950 border-slate-800 text-slate-200'
+                : 'bg-slate-50 border-slate-200 text-slate-800'
+            }`}
+          >
+            <option value="ALL">Semua Divisi</option>
+            {divisionOptions.map((div) => (
+              <option key={div} value={div}>
+                {div}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3.5 md:gap-6 items-start">
-        {/* LEFT COLUMN: Add New Task Form (Collapsible on Mobile < 768px, Always Open on Desktop) */}
-        <form
-          onSubmit={handleCreateTaskSubmit}
-          data-testid="create-work-task-form"
-          className={`${
-            isMobileTaskFormOpen ? 'block' : 'hidden md:block'
-          } xl:col-span-5 p-3.5 md:p-6 rounded-2xl border ${surfaceCard} space-y-3 md:space-y-4 min-w-0`}
-        >
-          <div className="flex items-center justify-between border-b border-slate-700/40 pb-3">
-            <h2 className="text-sm sm:text-base font-bold font-display flex items-center gap-2 text-[#00B4D8]">
-              <PlusCircle className="w-4 h-4" />
-              <span>Tambah Pekerjaan</span>
-            </h2>
-          </div>
-
-          {/* 1. Nama Pekerjaan (title) */}
-          <div>
-            <label
-              htmlFor="work-task-title-input"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Nama Pekerjaan
-            </label>
-            <input
-              id="work-task-title-input"
-              data-testid="work-task-name-input"
-              type="text"
-              value={taskTitleInput}
-              onChange={(e) => setTaskTitleInput(e.target.value)}
-              placeholder="Contoh: Finalisasi Stage Blueprint & Lighting JCC"
-              className={`w-full px-3 py-2.5 rounded-lg text-xs border ${
-                isDark
-                  ? 'bg-slate-950 border-slate-700 text-white'
-                  : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            />
-          </div>
-
-          {/* 2. Personel Pelaksana (assigned_to) - Dynamically fetched from Supabase personnel table */}
-          <div>
-            <label
-              htmlFor="work-task-assignee-select"
-              className="block text-xs font-semibold text-[#00B4D8] mb-1"
-            >
-              Personel Pelaksana
-            </label>
-            <select
-              id="work-task-assignee-select"
-              data-testid="work-task-assignee-select"
-              value={assignedToInput}
-              onChange={(e) => setAssignedToInput(e.target.value)}
-              className={`w-full px-3 py-2.5 rounded-lg text-xs font-semibold border ${
-                isDark
-                  ? 'bg-slate-950 border-slate-700 text-white'
-                  : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            >
-              <option value="">-- Pilih Personel Pelaksana --</option>
-              {availableAssignees.map((s) => (
-                <option key={s.id || s.email} value={s.email}>
-                  {s.name} ({s.email}) — {s.role}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* 3. Tenggat Waktu (due_date) */}
-          <div className="min-w-0 w-full overflow-hidden">
-            <label
-              htmlFor="work-task-due-date"
-              className="block text-xs font-semibold text-amber-400 mb-1"
-            >
-              Tenggat Waktu
-            </label>
-            <input
-              id="work-task-due-date"
-              data-testid="work-task-deadline-date"
-              type="date"
-              value={dueDateInput}
-              onChange={(e) => setDueDateInput(e.target.value)}
-              className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-lg text-xs font-mono border ${
-                isDark
-                  ? 'bg-slate-950 border-amber-500/50 text-white'
-                  : 'bg-slate-50 border-amber-400 text-slate-900'
-              }`}
-            />
-          </div>
-
-          {/* 4. Catatan (description) */}
-          <div>
-            <label
-              htmlFor="work-task-description-input"
-              className="block text-xs font-medium mb-1"
-            >
-              Catatan
-            </label>
-            <textarea
-              id="work-task-description-input"
-              rows={2}
-              value={descriptionInput}
-              onChange={(e) => setDescriptionInput(e.target.value)}
-              placeholder="Catatan atau detail pekerjaan..."
-              className={`w-full px-3 py-2 rounded-lg text-xs border ${
-                isDark
-                  ? 'bg-slate-950 border-slate-700 text-white'
-                  : 'bg-slate-50 border-slate-300 text-slate-900'
-              }`}
-            />
-          </div>
-
-          {formError && (
-            <p className="text-xs text-rose-400 font-medium">{formError}</p>
-          )}
-
-          <button
-            type="submit"
-            data-testid="submit-work-task-btn"
-            className="w-full py-2.5 px-4 rounded-xl text-xs font-semibold text-white shadow-md transition-all bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 cursor-pointer"
-          >
-            + Simpan Pekerjaan
-          </button>
-        </form>
-
-        {/* RIGHT COLUMN: Task List */}
-        <div
-          className={`xl:col-span-7 p-3.5 md:p-6 rounded-2xl border ${surfaceCard} space-y-3 md:space-y-4 min-w-0`}
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 md:gap-3 border-b border-slate-700/40 pb-2.5 md:pb-3">
-            <div>
-              <h2 className="text-sm sm:text-base font-bold font-display flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-[#00B4D8]" />
-                <span>Daftar Pekerjaan ({filteredTasks.length})</span>
-              </h2>
-            </div>
-
-            <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-nowrap sm:flex-wrap pb-0.5 sm:pb-0">
-              {(
-                [
-                  { id: 'ACTIVE', label: `Aktif (${activeCount})` },
-                  { id: 'COMPLETED', label: `Selesai (${completedCount})` },
-                  { id: 'MINE', label: 'Tugas Saya' },
-                  { id: 'ALL', label: `Semua (${tasks.length})` },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilterMode(tab.id)}
-                  className={`px-2.5 md:px-3 py-1.5 rounded-lg text-[11px] md:text-xs font-semibold transition-colors cursor-pointer shrink-0 whitespace-nowrap ${
-                    filterMode === tab.id
-                      ? 'bg-[#0277BD] text-white shadow-sm'
-                      : isDark
-                      ? 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                      : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <div data-testid="work-tasks-list" className="space-y-2.5 md:space-y-3">
-            {filteredTasks.length === 0 && (
+      {/* BOARD VIEW (3 Columns: To-Do | In Progress | Done) */}
+      {viewMode === 'BOARD' ? (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-start">
+          {columnsMeta.map((col) => {
+            const colTasks = filteredTasks.filter(
+              (t) => getTaskColumn(t) === col.key
+            );
+            return (
               <div
-                data-testid="tasks-empty-state"
-                className={`p-6 rounded-xl border border-dashed text-center text-xs ${
+                key={col.key}
+                data-testid={`kanban-col-${col.key}`}
+                className={`p-3.5 rounded-3xl border space-y-3 ${
                   isDark
-                    ? 'border-slate-700 bg-slate-950/40 text-slate-400'
-                    : 'border-slate-300 bg-slate-50 text-slate-600'
+                    ? 'bg-slate-900/50 border-slate-800/90'
+                    : 'bg-slate-100/80 border-slate-200'
                 }`}
               >
-                Belum ada pekerjaan yang dijadwalkan.
-              </div>
-            )}
-            {filteredTasks.map((task) => {
-              const canModify = canModifyWorkTask(
-                currentUser,
-                task,
-                staffList
-              );
-              const permissionLabel = getEditPermissionReason(task);
-              const isDone = task.completed || Boolean(task.is_completed);
-              const dueDisplay = task.due_date
-                ? task.due_date.split('T')[0]
-                : task.deadlineDate;
+                <div className="flex items-center justify-between px-1">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2.5 h-2.5 rounded-full ${col.dotColor}`} />
+                    <h2 className="text-xs font-bold uppercase tracking-wider">
+                      {col.label} ({colTasks.length})
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    title="Tambah Tugas Baru"
+                    onClick={() => {
+                      setFormError('');
+                      setIsAddTaskModalOpen(true);
+                    }}
+                    className={`p-1 rounded-lg hover:bg-slate-800/30 cursor-pointer ${mutedText}`}
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                </div>
 
-              return (
-                <div
-                  key={task.id}
-                  data-testid={`work-task-card-${task.id}`}
-                  className={`p-4 rounded-xl border transition-all duration-300 ${
-                    isDone ? 'opacity-50 grayscale-[25%]' : 'opacity-100'
-                  } ${
-                    canModify
-                      ? isDark
-                        ? 'bg-slate-950/80 border-[#00B4D8]/40'
-                        : 'bg-sky-50/40 border-[#00B4D8]/40'
-                      : isDark
-                      ? 'bg-slate-950/40 border-slate-800'
-                      : 'bg-slate-50 border-slate-200'
-                  }`}
-                >
-                  {editingTaskId === task.id && canModify ? (
-                    <div className="space-y-3">
-                      <div>
-                        <label className="block text-[11px] font-semibold text-[#00B4D8] mb-1">
-                          Nama Pekerjaan
-                        </label>
-                        <input
-                          type="text"
-                          data-testid={`edit-task-name-input-${task.id}`}
-                          value={editTitle}
-                          onChange={(e) => setEditTitle(e.target.value)}
-                          className={`w-full px-3 py-1.5 rounded-lg text-xs border ${
-                            isDark
-                              ? 'bg-slate-900 border-slate-700 text-white'
-                              : 'bg-white border-slate-300 text-slate-900'
-                          }`}
-                        />
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-[#00B4D8] mb-1">
-                            Personel Pelaksana
-                          </label>
-                          <select
-                            value={editAssignedTo}
-                            onChange={(e) => setEditAssignedTo(e.target.value)}
-                            className={`w-full px-2.5 py-1.5 rounded-lg text-xs border ${
+                {colTasks.length === 0 ? (
+                  <div
+                    className={`p-6 rounded-2xl border border-dashed text-center text-xs ${
+                      isDark
+                        ? 'border-slate-800 text-slate-500'
+                        : 'border-slate-300 text-slate-400'
+                    }`}
+                  >
+                    Belum ada tugas di kolom {col.label}
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {colTasks.map((task) => {
+                      const canEdit = canModifyWorkTask(
+                        currentUser,
+                        task,
+                        staffList
+                      );
+                      const assignee = resolveAssigneeProfile(task);
+                      const displayTitle = task.title || task.taskName;
+                      const displayDesc = task.description || task.notes || '';
+                      const dueStr = task.due_date
+                        ? task.due_date.split('T')[0]
+                        : task.deadlineDate;
+                      const progressSegments =
+                        col.key === 'DONE' ? 3 : col.key === 'IN_PROGRESS' ? 2 : 1;
+
+                      if (editingTaskId === task.id) {
+                        return (
+                          <div
+                            key={task.id}
+                            className={`p-3.5 rounded-2xl border space-y-2.5 ${
                               isDark
-                                ? 'bg-slate-900 border-slate-700 text-white'
-                                : 'bg-white border-slate-300 text-slate-900'
+                                ? 'bg-slate-950 border-[#00B4D8]/50'
+                                : 'bg-white border-[#0277BD]'
                             }`}
                           >
-                            {availableAssignees.map((s) => (
-                              <option key={s.id || s.email} value={s.email}>
-                                {s.name} ({s.email}) — {s.role}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                        <div className="min-w-0 w-full overflow-hidden">
-                          <label className="block text-[11px] font-semibold text-amber-400 mb-1">
-                            Tenggat Waktu
-                          </label>
-                          <input
-                            type="date"
-                            value={editDueDate}
-                            onChange={(e) => setEditDueDate(e.target.value)}
-                            className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-lg text-xs font-mono border ${
-                              isDark
-                                ? 'bg-slate-900 border-slate-700 text-white'
-                                : 'bg-white border-slate-300 text-slate-900'
-                            }`}
-                          />
-                        </div>
-                      </div>
-                      <div>
-                        <label className="block text-[11px] font-medium mb-1">
-                          Catatan
-                        </label>
-                        <textarea
-                          rows={2}
-                          value={editDescription}
-                          onChange={(e) => setEditDescription(e.target.value)}
-                          className={`w-full px-3 py-1.5 rounded-lg text-xs border ${
-                            isDark
-                              ? 'bg-slate-900 border-slate-700 text-white'
-                              : 'bg-white border-slate-300 text-slate-900'
-                          }`}
-                        />
-                      </div>
-                      <div className="flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => handleSaveEdit(task.id)}
-                          data-testid={`save-edit-task-btn-${task.id}`}
-                          className="px-3 py-1 rounded-lg text-xs font-semibold bg-emerald-500 text-slate-950 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Simpan</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setEditingTaskId(null)}
-                          className="px-3 py-1 rounded-lg text-xs font-medium bg-slate-800 text-slate-300 inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                          <span>Batal</span>
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      <div className="flex items-start justify-between gap-3">
-                        <button
-                          type="button"
-                          disabled={!canModify}
-                          data-testid={`toggle-work-task-btn-${task.id}`}
-                          onClick={() => {
-                            if (!canModify) return;
-                            onToggleTask(task.id);
-                          }}
-                          className={`flex items-start gap-2.5 text-left ${
-                            canModify
-                              ? 'cursor-pointer'
-                              : 'cursor-not-allowed opacity-75'
-                          }`}
-                        >
-                          {isDone ? (
-                            <CheckSquare className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                          ) : (
-                            <Square
-                              className={`w-4 h-4 shrink-0 mt-0.5 ${
-                                canModify ? 'text-[#00B4D8]' : 'text-slate-500'
+                            <input
+                              type="text"
+                              value={editTitle}
+                              onChange={(e) => setEditTitle(e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-semibold border ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-white'
+                                  : 'bg-slate-50 border-slate-300 text-slate-900'
                               }`}
                             />
-                          )}
-                          <div>
-                            <p
-                              className={`text-sm font-bold leading-snug ${
-                                isDone ? 'line-through text-slate-400' : ''
+                            <select
+                              value={editAssignedTo}
+                              onChange={(e) => setEditAssignedTo(e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-lg text-xs border ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-white'
+                                  : 'bg-slate-50 border-slate-300 text-slate-900'
                               }`}
                             >
-                              {task.title || task.taskName}
-                            </p>
-                            {(task.description || task.notes) && (
-                              <p className={`text-xs mt-0.5 ${mutedText}`}>
-                                {task.description || task.notes}
-                              </p>
-                            )}
-                            {task.completed_at && (
-                              <p className="text-[10px] text-emerald-400/90 font-mono mt-0.5">
-                                Selesai pada: {new Date(task.completed_at).toLocaleString('id-ID')}
+                              {availableAssignees.map((s) => (
+                                <option key={s.id || s.email} value={s.email}>
+                                  {s.name} — {s.role}
+                                </option>
+                              ))}
+                            </select>
+                            <input
+                              type="date"
+                              value={editDueDate}
+                              onChange={(e) => setEditDueDate(e.target.value)}
+                              className={`w-full max-w-full min-w-0 box-border block appearance-none px-2.5 py-1.5 rounded-lg text-xs font-mono border ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-white'
+                                  : 'bg-slate-50 border-slate-300 text-slate-900'
+                              }`}
+                            />
+                            <textarea
+                              rows={2}
+                              value={editDescription}
+                              onChange={(e) => setEditDescription(e.target.value)}
+                              className={`w-full px-2.5 py-1.5 rounded-lg text-xs border ${
+                                isDark
+                                  ? 'bg-slate-900 border-slate-700 text-white'
+                                  : 'bg-slate-50 border-slate-300 text-slate-900'
+                              }`}
+                            />
+                            <div className="flex justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingTaskId(null)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] bg-slate-800 text-slate-300 cursor-pointer"
+                              >
+                                Batal
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSaveEdit(task.id)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Check className="w-3 h-3" />
+                                <span>Simpan</span>
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={task.id}
+                          data-testid={`work-task-item-${task.id}`}
+                          className={`p-4 rounded-2xl border space-y-3 liquid-card-hover ${
+                            isDark
+                              ? 'bg-slate-950/90 border-slate-800 hover:border-slate-700'
+                              : 'bg-white border-slate-200 hover:border-slate-300 shadow-sm'
+                          }`}
+                        >
+                          {/* Top Row: Category Pill + Edit/Delete/Lock */}
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold border truncate max-w-[180px] ${getDivisionPillStyle(
+                                assignee.division
+                              )}`}
+                            >
+                              {assignee.division}
+                            </span>
+
+                            <div className="flex items-center gap-1">
+                              {col.key === 'DONE' &&
+                                canDeleteWorkTask(currentUser, task) &&
+                                onDeleteTask && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteTask(task)}
+                                    data-testid={`delete-task-btn-${task.id}`}
+                                    aria-label="Hapus Tugas"
+                                    title="Hapus Tugas Selesai"
+                                    className="p-1 rounded-lg text-rose-400 hover:bg-rose-500/20 cursor-pointer"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              {canEdit ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartEdit(task)}
+                                  aria-label="Edit Tugas"
+                                  className={`p-1 rounded-lg hover:bg-slate-800/40 cursor-pointer ${mutedText}`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                              ) : (
+                                <Lock className="w-3.5 h-3.5 text-slate-500" />
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Title & Notes */}
+                          <div className="space-y-1">
+                            <h3
+                              className={`text-sm font-bold leading-snug ${
+                                col.key === 'DONE'
+                                  ? 'line-through opacity-65'
+                                  : ''
+                              }`}
+                            >
+                              {displayTitle}
+                            </h3>
+                            {displayDesc && (
+                              <p className={`text-xs line-clamp-2 ${mutedText}`}>
+                                {displayDesc}
                               </p>
                             )}
                           </div>
-                        </button>
 
-                        <div className="flex items-center gap-1.5 shrink-0">
+                          {/* Segmented Progress Bar */}
+                          <div className="grid grid-cols-3 gap-1.5 pt-0.5">
+                            {[1, 2, 3].map((stepIdx) => (
+                              <div
+                                key={stepIdx}
+                                className={`h-1.5 rounded-full liquid-spring ${
+                                  stepIdx <= progressSegments
+                                    ? col.key === 'DONE'
+                                      ? 'bg-emerald-500'
+                                      : col.key === 'IN_PROGRESS'
+                                      ? 'bg-amber-400'
+                                      : 'bg-[#00B4D8]'
+                                    : isDark
+                                    ? 'bg-slate-800'
+                                    : 'bg-slate-200'
+                                }`}
+                              />
+                            ))}
+                          </div>
+
+                          {/* Quick Move Controls */}
+                          {canEdit && (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {col.key !== 'TODO' && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveTaskToColumn(task, 'TODO')}
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-slate-800/70 text-slate-300 hover:bg-slate-700 cursor-pointer"
+                                >
+                                  To-Do
+                                </button>
+                              )}
+                              {col.key !== 'IN_PROGRESS' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    moveTaskToColumn(task, 'IN_PROGRESS')
+                                  }
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 cursor-pointer"
+                                >
+                                  In Progress
+                                </button>
+                              )}
+                              {col.key !== 'DONE' && (
+                                <button
+                                  type="button"
+                                  onClick={() => moveTaskToColumn(task, 'DONE')}
+                                  className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25 inline-flex items-center gap-0.5 cursor-pointer"
+                                >
+                                  <span>Done</span>
+                                  <ArrowRight className="w-2.5 h-2.5" />
+                                </button>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Footer: Deadline Left + Assignee Avatar & Full Name Right */}
+                          <div className="pt-2 border-t border-slate-800/40 flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-mono text-amber-400">
+                              <Calendar className="w-3 h-3 shrink-0" />
+                              <span>{formatIndonesianDateWithDay(dueStr, 'short')}</span>
+                            </span>
+
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span className="w-6 h-6 rounded-full bg-gradient-to-br from-[#0277BD] to-[#00B4D8] text-white text-[10px] font-bold flex items-center justify-center shrink-0">
+                                {getInitials(assignee.name)}
+                              </span>
+                              <span className="text-[11px] font-semibold truncate max-w-[120px]">
+                                {assignee.name}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        /* LIST VIEW */
+        <div className={`rounded-3xl border overflow-hidden ${surfaceCard}`}>
+          {filteredTasks.length === 0 ? (
+            <div className={`p-8 text-center text-xs ${mutedText}`}>
+              Tidak ada pekerjaan yang sesuai dengan filter saat ini.
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-800/40">
+              {filteredTasks.map((task) => {
+                const canEdit = canModifyWorkTask(currentUser, task, staffList);
+                const assignee = resolveAssigneeProfile(task);
+                const col = getTaskColumn(task);
+                const dueStr = task.due_date
+                  ? task.due_date.split('T')[0]
+                  : task.deadlineDate;
+                return (
+                  <div
+                    key={task.id}
+                    data-testid={`work-task-item-${task.id}`}
+                    className="p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 hover:bg-slate-800/15 transition-colors"
+                  >
+                    <div className="flex items-start gap-3 min-w-0 flex-1">
+                      <button
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => canEdit && onToggleTask(task.id)}
+                        className="mt-0.5 cursor-pointer disabled:opacity-40"
+                      >
+                        {col === 'DONE' ? (
+                          <CheckSquare className="w-5 h-5 text-emerald-400" />
+                        ) : (
+                          <Square className="w-5 h-5 text-[#00B4D8]" />
+                        )}
+                      </button>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
                           <span
-                            data-testid={`task-permission-badge-${task.id}`}
-                            className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold inline-flex items-center gap-1 ${
-                              canModify
-                                ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
-                                : 'bg-slate-800 text-slate-400 border border-slate-700'
+                            className={`text-sm font-bold ${
+                              col === 'DONE' ? 'line-through opacity-60' : ''
                             }`}
                           >
-                            {canModify ? (
-                              <ShieldCheck className="w-3 h-3" />
-                            ) : (
-                              <Lock className="w-3 h-3" />
-                            )}
-                            <span>{permissionLabel}</span>
+                            {task.title || task.taskName}
                           </span>
-
-                          {canModify && (
-                            <button
-                              type="button"
-                              data-testid={`edit-work-task-btn-${task.id}`}
-                              onClick={() => handleStartEdit(task)}
-                              className="p-1.5 rounded-lg bg-[#00B4D8]/15 text-[#00B4D8] hover:bg-[#00B4D8]/25 cursor-pointer"
-                              title="Edit Tugas"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-slate-800/50 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                        <div className="flex flex-wrap items-center gap-3">
-                          <span>
-                            Pelaksana:{' '}
-                            <strong className="text-[#00B4D8]">
-                              {task.assigned_to || task.assigneeName}
-                            </strong>
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-2 font-mono">
                           <span
-                            data-testid={`task-deadline-badge-${task.id}`}
-                            className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold border border-amber-500/30"
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${getDivisionPillStyle(
+                              assignee.division
+                            )}`}
                           >
-                            Tenggat: {dueDisplay || '-'}
+                            {assignee.division}
                           </span>
                         </div>
+                        {(task.description || task.notes) && (
+                          <p className={`text-xs ${mutedText}`}>
+                            {task.description || task.notes}
+                          </p>
+                        )}
                       </div>
                     </div>
-                  )}
-                </div>
-              );
-            })}
+
+                    <div className="flex flex-wrap items-center gap-3 shrink-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-6 h-6 rounded-full bg-gradient-to-br from-[#0277BD] to-[#00B4D8] text-white text-[10px] font-bold flex items-center justify-center">
+                          {getInitials(assignee.name)}
+                        </span>
+                        <span className="text-xs font-semibold">
+                          {assignee.name}
+                        </span>
+                      </div>
+                      <span className="text-[11px] font-mono text-amber-400 inline-flex items-center gap-1">
+                        <Calendar className="w-3 h-3" />
+                        <span>{formatIndonesianDateWithDay(dueStr, 'short')}</span>
+                      </span>
+                      {col === 'DONE' &&
+                        canDeleteWorkTask(currentUser, task) &&
+                        onDeleteTask && (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTask(task)}
+                            data-testid={`delete-task-list-btn-${task.id}`}
+                            title="Hapus Tugas Selesai"
+                            className="p-1.5 rounded-lg border border-rose-500/35 bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setViewMode('BOARD');
+                            handleStartEdit(task);
+                          }}
+                          className={`p-1.5 rounded-lg border border-slate-700/60 hover:border-[#00B4D8] cursor-pointer ${mutedText}`}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Modal Tambah Tugas */}
+      {isAddTaskModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="add-task-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+        >
+          <form
+            onSubmit={handleCreateTaskSubmit}
+            className={`w-full max-w-md rounded-3xl border p-5 sm:p-6 space-y-4 shadow-2xl liquid-enter ${
+              isDark
+                ? 'bg-slate-900 border-slate-700 text-slate-100'
+                : 'bg-white border-slate-200 text-slate-900'
+            }`}
+          >
+            <div className="flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-wider text-[#00B4D8] font-semibold">
+                  Taskly Workspace
+                </span>
+                <h2 className="text-base font-bold font-display">
+                  Tambah Tugas Baru
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsAddTaskModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div>
+              <label
+                htmlFor="work-task-name-input"
+                className="block text-xs font-semibold mb-1"
+              >
+                Nama Pekerjaan *
+              </label>
+              <input
+                id="work-task-name-input"
+                data-testid="work-task-name-input"
+                type="text"
+                required
+                value={taskTitleInput}
+                onChange={(e) => setTaskTitleInput(e.target.value)}
+                placeholder="Contoh: Finalisasi Dekorasi Booth Client"
+                className={`w-full px-3 py-2 rounded-xl text-xs border ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="work-task-assignee-select"
+                className="block text-xs font-semibold mb-1"
+              >
+                Personel Pelaksana *
+              </label>
+              <select
+                id="work-task-assignee-select"
+                data-testid="work-task-assignee-select"
+                value={assignedToInput}
+                onChange={(e) => setAssignedToInput(e.target.value)}
+                className={`w-full px-3 py-2 rounded-xl text-xs border ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              >
+                {availableAssignees.map((s) => (
+                  <option key={s.id || s.email} value={s.email}>
+                    {s.name} — {s.role}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="min-w-0 w-full overflow-hidden">
+              <label
+                htmlFor="work-task-due-date"
+                className="block text-xs font-semibold text-amber-400 mb-1"
+              >
+                Tenggat Waktu *
+              </label>
+              <input
+                id="work-task-due-date"
+                data-testid="work-task-deadline-date"
+                type="date"
+                required
+                value={dueDateInput}
+                onChange={(e) => setDueDateInput(e.target.value)}
+                className={`w-full max-w-full min-w-0 box-border block appearance-none px-3 py-2 rounded-xl text-xs font-mono border ${
+                  isDark
+                    ? 'bg-slate-950 border-amber-500/50 text-white'
+                    : 'bg-slate-50 border-amber-400 text-slate-900'
+                }`}
+              />
+              {dueDateInput && (
+                <p className="text-[11px] font-medium text-[#00B4D8] mt-1">
+                  {formatIndonesianDateWithDay(dueDateInput, 'full')}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="work-task-description-input"
+                className="block text-xs font-semibold mb-1"
+              >
+                Catatan
+              </label>
+              <textarea
+                id="work-task-description-input"
+                data-testid="work-task-notes-input"
+                rows={3}
+                value={descriptionInput}
+                onChange={(e) => setDescriptionInput(e.target.value)}
+                placeholder="Detail pekerjaan atau link brief..."
+                className={`w-full px-3 py-2 rounded-xl text-xs border ${
+                  isDark
+                    ? 'bg-slate-950 border-slate-700 text-white'
+                    : 'bg-slate-50 border-slate-300 text-slate-900'
+                }`}
+              />
+            </div>
+
+            {formError && (
+              <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded-xl px-3 py-2">
+                {formError}
+              </p>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsAddTaskModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                data-testid="submit-work-task-btn"
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-gradient-to-r from-[#0277BD] to-[#00B4D8] hover:opacity-95 cursor-pointer"
+              >
+                Simpan Tugas
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Konfirmasi Hapus Tugas Selesai */}
+      {confirmDeleteTask && onDeleteTask && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-testid="confirm-delete-task-modal"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+        >
+          <div
+            className={`w-full max-w-md rounded-3xl border p-5 space-y-4 shadow-2xl liquid-enter ${
+              isDark
+                ? 'bg-slate-900 border-rose-500/40 text-slate-100'
+                : 'bg-white border-rose-300 text-slate-900'
+            }`}
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-rose-400">
+                  Konfirmasi Hapus Tugas
+                </span>
+                <h3 className="text-base font-bold font-display">
+                  Hapus Tugas Selesai?
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteTask(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className={`text-xs leading-relaxed ${mutedText}`}>
+              Tugas <strong>{confirmDeleteTask.title || confirmDeleteTask.taskName}</strong> akan dihapus permanen dari daftar Jobdesk.
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteTask(null)}
+                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 text-slate-300 hover:bg-slate-700 cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-delete-task-submit-btn"
+                onClick={() => {
+                  const idToDelete = confirmDeleteTask.id;
+                  setConfirmDeleteTask(null);
+                  void onDeleteTask(idToDelete);
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold text-white bg-rose-600 hover:bg-rose-500 cursor-pointer"
+              >
+                Ya, Hapus Tugas
+              </button>
+            </div>
           </div>
         </div>
-      </div>
-    </motion.div>
+      )}
+    </div>
   );
 };

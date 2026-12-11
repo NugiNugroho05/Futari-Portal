@@ -7,7 +7,6 @@ import {
   ExternalLink,
   X,
   RefreshCw,
-  Upload,
   LogOut,
   Building2,
   ArrowLeftRight,
@@ -969,53 +968,43 @@ export const PhotoWatermarkModal: React.FC<PhotoWatermarkModalProps> = ({
             </div>
 
             {cameraError && !uploadedObjectUrl && (
-              <div className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 flex items-center justify-between gap-2">
-                <span>{cameraError}</span>
-                <button
-                  type="button"
-                  onClick={() => void startFrontCamera()}
-                  className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold"
-                >
-                  Coba Lagi
-                </button>
+              <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span>{cameraError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void startFrontCamera()}
+                    className="shrink-0 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 font-semibold cursor-pointer"
+                  >
+                    Coba Kamera Lagi
+                  </button>
+                </div>
+                <div>
+                  <label
+                    htmlFor="modal-checkin-file-input"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#0277BD] text-white font-semibold cursor-pointer"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Buka Kamera Depan HP</span>
+                  </label>
+                  <input
+                    id="modal-checkin-file-input"
+                    data-testid="modal-checkin-file-input"
+                    type="file"
+                    accept="image/*"
+                    capture="user"
+                    onChange={handleFileChange}
+                    className="sr-only opacity-0 absolute w-px h-px pointer-events-none"
+                  />
+                </div>
               </div>
             )}
 
-            {/* Fallback HTML5 Camera / File Input (<input type="file" accept="image/*" capture="user" />) */}
-            <div className="p-3.5 rounded-xl border border-[#00B4D8]/40 bg-slate-950/90 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label
-                  htmlFor="modal-checkin-file-input"
-                  className="flex items-center gap-1.5 text-xs font-semibold text-[#00B4D8] cursor-pointer"
-                >
-                  <Upload className="w-4 h-4" />
-                  <span>Atau Pilih / Upload File Foto:</span>
-                </label>
-                {!isCameraStreaming && (
-                  <button
-                    type="button"
-                    onClick={handleRetakeCamera}
-                    className="text-[11px] font-semibold text-[#00B4D8] hover:underline flex items-center gap-1"
-                  >
-                    <Camera className="w-3.5 h-3.5" />
-                    <span>Buka Kamera Depan</span>
-                  </button>
-                )}
-              </div>
-              {uploadedFileName && (
-                <p className="font-mono text-[11px] text-emerald-400 truncate">
-                  File terpilih: {uploadedFileName}
-                </p>
-              )}
-              <input
-                id="modal-checkin-file-input"
-                data-testid="modal-checkin-file-input"
-                type="file"
-                accept="image/*"
-                capture="user"
-                onChange={handleFileChange}
-                className="w-full text-xs text-slate-300 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-[#0277BD] file:text-white hover:file:bg-[#00B4D8] cursor-pointer"
-              />
+            <div className="p-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 text-[11px] text-emerald-300 flex items-center gap-2">
+              <Camera className="w-4 h-4 shrink-0 text-emerald-400" />
+              <span>
+                Absensi Check-In wajib menggunakan <strong>Foto Kamera Selfie Langsung</strong> (upload dari galeri dinonaktifkan).
+              </span>
             </div>
 
             {/* Location & GPS Reverse Geocoding Box (WFO Office vs WFE Auto-GPS + Manual Fallback) */}
